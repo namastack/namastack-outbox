@@ -1,0 +1,14 @@
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/orders
+    username: orders
+    password: orders
+  sql:
+    init:
+      mode: always
+
+namastack:
+  outbox:
+    jdbc:
+      schema-initialization:
+        enabled: true

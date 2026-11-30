@@ -7,6 +7,7 @@ This directory contains various example projects demonstrating different feature
 ### 🚀 Getting Started
 
 - **[namastack-outbox-example-h2](namastack-outbox-example-h2)** - Basic outbox pattern setup with H2 in-memory database using JDBC outbox and Spring Data JPA business entities.
+- **[namastack-outbox-example-java-orders](namastack-outbox-example-java-orders)** - Place and cancel orders with Java and PostgreSQL. Follow asynchronous shipment updates and test rollback, retries, and ordering by order ID.
 
 ### 🎯 Handler Registration
 
