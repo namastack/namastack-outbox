@@ -2,19 +2,17 @@
 
 ## Supported Versions
 
-Security updates are provided for the current Namastack Outbox release line and
-the supported Spring Modulith integration release line. Users should run the
-latest available patch release in their selected line.
+Security updates are provided for the Namastack Outbox 2.0.x and 1.11.x release
+lines. Users should run the latest available patch release in their selected line.
 
 | Version           | Status                                     | Supported          |
 |-------------------|--------------------------------------------|--------------------|
 | 2.0.x             | Current release line (starting with 2.0.0) | :white_check_mark: |
-| 1.11.x            | End of security support                    | :x:                |
+| 1.11.x            | Supported release line                     | :white_check_mark: |
 | 1.10.x            | End of security support                    | :x:                |
 | 1.9.x             | End of security support                    | :x:                |
 | 1.8.x             | End of security support                    | :x:                |
-| 1.7.x             | Spring Modulith integration line           | :white_check_mark: |
-| 1.6.x and earlier | End of security support                    | :x:                |
+| 1.7.x and earlier | End of security support                    | :x:                |
 
 ## Reporting a Vulnerability
 
