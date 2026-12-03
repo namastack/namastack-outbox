@@ -41,11 +41,9 @@ internal object OutboxHandlerMethodIdentityResolver {
         val canonicalId = candidate.configuredId ?: candidate.lambdaBeanNameId ?: generatedId
         val aliases =
             buildSet {
-                val isLambda = candidate.lambdaBeanNameId != null
-
                 addAll(candidate.configuredAliases)
-                if (!isLambda && generatedId != canonicalId) add(generatedId)
-                if (!isLambda && runtimeGeneratedId != canonicalId && runtimeGeneratedId != generatedId) {
+                if (candidate.includeGeneratedAliases && candidate.lambdaBeanNameId == null) {
+                    add(generatedId)
                     add(runtimeGeneratedId)
                 }
                 remove(canonicalId)

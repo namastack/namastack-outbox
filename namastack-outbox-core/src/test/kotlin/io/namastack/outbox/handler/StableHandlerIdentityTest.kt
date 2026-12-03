@@ -64,6 +64,24 @@ class StableHandlerIdentityTest {
     }
 
     @Test
+    fun `instances of the same typed handler can register distinct explicit ids and aliases`() {
+        val registry = OutboxHandlerRegistry()
+        val processor = processor(registry)
+
+        for (id in listOf("orders", "shipments")) {
+            val identity = OutboxHandlerIdentity(id, setOf("legacy-$id"), includeGeneratedAliases = false)
+            processor.postProcessAfterInitialization(StableInterfaceHandler(identity), id)
+        }
+
+        val handlers = registry.getHandlersForPayloadType(String::class)
+        assertThat(handlers.map { it.id }).containsExactlyInAnyOrder("orders", "shipments")
+        for (handler in handlers) {
+            assertThat(registry.getHandlerById("legacy-${handler.id}")).isSameAs(handler)
+            assertThat(registry.getHandlerById(generatedId(handler))).isNull()
+        }
+    }
+
+    @Test
     fun `typed interface aliases work without explicit id while generated id remains canonical`() {
         val registry = OutboxHandlerRegistry()
 
@@ -264,8 +282,10 @@ class StableHandlerIdentityTest {
         fun handle(payload: String) = Unit
     }
 
-    private class StableInterfaceHandler : OutboxTypedHandler<String> {
-        override fun getTypedHandlerIdentity() = OutboxHandlerIdentity("interface-v2", setOf("interface-v1"))
+    private class StableInterfaceHandler(
+        private val identity: OutboxHandlerIdentity = OutboxHandlerIdentity("interface-v2", setOf("interface-v1")),
+    ) : OutboxTypedHandler<String> {
+        override fun getTypedHandlerIdentity() = identity
 
         override fun handle(
             payload: String,

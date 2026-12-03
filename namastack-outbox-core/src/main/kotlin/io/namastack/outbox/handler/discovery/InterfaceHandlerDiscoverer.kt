@@ -53,6 +53,7 @@ internal object InterfaceHandlerDiscoverer {
                         configuredAliases = identity?.aliases.orEmpty(),
                         lambdaBeanNameId = lambdaId,
                         supportsPayload = { _, _ -> true },
+                        includeGeneratedAliases = identity?.includeGeneratedAliases ?: true,
                     ),
                 )
             }
@@ -76,6 +77,7 @@ internal object InterfaceHandlerDiscoverer {
                         configuredAliases = identity?.aliases.orEmpty(),
                         lambdaBeanNameId = lambdaId,
                         supportsPayload = bean::supports,
+                        includeGeneratedAliases = identity?.includeGeneratedAliases ?: true,
                     ),
                 )
             }
