@@ -13,6 +13,7 @@ class OutboxHandlerTest {
 
         assertThat(identity.id).isNull()
         assertThat(identity.aliases).isEmpty()
+        assertThat(identity.includeGeneratedAliases).isTrue()
     }
 
     @Test
@@ -21,6 +22,37 @@ class OutboxHandlerTest {
 
         assertThat(identity.id).isEqualTo("orders.publish-created")
         assertThat(identity.aliases).isEmpty()
+        assertThat(identity.includeGeneratedAliases).isTrue()
+    }
+
+    @Test
+    fun `alias policy can be configured independently of the id and explicit aliases`() {
+        val identity = OutboxHandlerIdentity(includeGeneratedAliases = false)
+
+        assertThat(identity.id).isNull()
+        assertThat(identity.aliases).isEmpty()
+        assertThat(identity.includeGeneratedAliases).isFalse()
+    }
+
+    @Test
+    fun `copying an identity preserves or explicitly changes its alias policy`() {
+        val identity = OutboxHandlerIdentity("orders", setOf("legacy-orders"), includeGeneratedAliases = false)
+
+        assertThat(identity.copy(id = "shipments"))
+            .isEqualTo(OutboxHandlerIdentity("shipments", setOf("legacy-orders"), includeGeneratedAliases = false))
+        assertThat(identity.copy(aliases = emptySet()))
+            .isEqualTo(OutboxHandlerIdentity("orders", includeGeneratedAliases = false))
+        assertThat(identity.copy(includeGeneratedAliases = true))
+            .isEqualTo(OutboxHandlerIdentity("orders", setOf("legacy-orders")))
+    }
+
+    @Test
+    fun `Java callers can use the no-argument constructor and original copy signature`() {
+        val identity = JavaOutboxHandlerIdentityFactory.withDefaults()
+
+        assertThat(identity).isEqualTo(OutboxHandlerIdentity())
+        assertThat(JavaOutboxHandlerIdentityFactory.copyWithIdAndAliases(identity))
+            .isEqualTo(OutboxHandlerIdentity("orders", setOf("legacy-orders")))
     }
 
     @Test
