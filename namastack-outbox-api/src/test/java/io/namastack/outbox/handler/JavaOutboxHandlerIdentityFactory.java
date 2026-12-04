@@ -5,6 +5,10 @@ final class JavaOutboxHandlerIdentityFactory {
 
     private JavaOutboxHandlerIdentityFactory() {}
 
+    static OutboxHandlerIdentity withDefaults() {
+        return new OutboxHandlerIdentity();
+    }
+
     static OutboxHandlerIdentity withId(String id) {
         return new OutboxHandlerIdentity(id);
     }

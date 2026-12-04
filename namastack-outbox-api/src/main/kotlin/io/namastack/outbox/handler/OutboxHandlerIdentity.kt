@@ -9,13 +9,21 @@ package io.namastack.outbox.handler
  *
  * @property id Optional stable canonical handler ID; `null` retains the generated identity
  * @property aliases Alternative lookup-only IDs for persisted records
+ * @property includeGeneratedAliases Include generated method IDs as lookup aliases (default: true).
+ * Set to false when instances of the same class have distinct explicit IDs and only their
+ * declared aliases should resolve pending records.
  *
  * @author Roland Beisel
  * @since 1.9.0
  */
-data class OutboxHandlerIdentity
+data class OutboxHandlerIdentity(
+    val id: String? = null,
+    val aliases: Set<String> = emptySet(),
+    val includeGeneratedAliases: Boolean,
+) {
     @JvmOverloads
     constructor(
-        val id: String? = null,
-        val aliases: Set<String> = emptySet(),
-    )
+        id: String? = null,
+        aliases: Set<String> = emptySet(),
+    ) : this(id, aliases, includeGeneratedAliases = true)
+}

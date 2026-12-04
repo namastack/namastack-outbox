@@ -34,4 +34,5 @@ internal data class HandlerCandidate(
     val configuredProcessingGroup: String,
     val lambdaBeanNameId: String?,
     val supportsPayload: (Any, OutboxRecordMetadata) -> Boolean,
+    val includeGeneratedAliases: Boolean,
 )
