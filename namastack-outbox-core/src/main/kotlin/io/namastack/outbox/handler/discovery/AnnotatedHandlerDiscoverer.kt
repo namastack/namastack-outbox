@@ -41,6 +41,7 @@ internal object AnnotatedHandlerDiscoverer {
                     configuredProcessingGroup = annotation.processingGroup,
                     lambdaBeanNameId = null,
                     supportsPayload = { _, _ -> true },
+                    includeGeneratedAliases = true,
                 )
             }.toList()
 }

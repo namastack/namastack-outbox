@@ -26,10 +26,4 @@ data class OutboxHandlerIdentity(
         id: String? = null,
         aliases: Set<String> = emptySet(),
     ) : this(id, aliases, includeGeneratedAliases = true)
-
-    /** Preserves the original copy signature and the current alias policy. */
-    fun copy(
-        id: String? = this.id,
-        aliases: Set<String> = this.aliases,
-    ): OutboxHandlerIdentity = copy(id = id, aliases = aliases, includeGeneratedAliases = includeGeneratedAliases)
 }

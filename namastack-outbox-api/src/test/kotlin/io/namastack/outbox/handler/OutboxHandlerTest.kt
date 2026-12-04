@@ -47,12 +47,10 @@ class OutboxHandlerTest {
     }
 
     @Test
-    fun `Java callers can use the no-argument constructor and original copy signature`() {
+    fun `Java callers can use the no-argument constructor`() {
         val identity = JavaOutboxHandlerIdentityFactory.withDefaults()
 
         assertThat(identity).isEqualTo(OutboxHandlerIdentity())
-        assertThat(JavaOutboxHandlerIdentityFactory.copyWithIdAndAliases(identity))
-            .isEqualTo(OutboxHandlerIdentity("orders", setOf("legacy-orders")))
     }
 
     @Test
