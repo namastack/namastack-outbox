@@ -3,7 +3,7 @@
 kotlin = "2.5.0"
 springBoot = "4.2.0"
 springCloudAws = "4.2.2"
-ktlint = "14.2.0"
+ktlint = "15.0.0"
 dokka = "2.3.0"
 publish = "0.37.0"
 
