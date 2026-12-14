@@ -55,6 +55,7 @@ import org.springframework.boot.autoconfigure.task.TaskExecutionAutoConfiguratio
 import org.springframework.boot.autoconfigure.task.TaskSchedulingAutoConfiguration
 import org.springframework.boot.test.context.runner.ApplicationContextRunner
 import org.springframework.context.ApplicationContext
+import org.springframework.context.SmartLifecycle
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.core.Ordered
@@ -71,6 +72,8 @@ import java.time.Clock
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 @DisplayName("OutboxCoreAutoConfiguration")
 class OutboxCoreAutoConfigurationTest {
@@ -553,6 +556,23 @@ class OutboxCoreAutoConfigurationTest {
     @DisplayName("TaskExecutor Configuration")
     inner class TaskExecutorConfiguration {
         @Test
+        fun `outboxTaskExecutor accepts work again before processing components restart`() {
+            contextRunner
+                .withUserConfiguration(MinimalTestConfig::class.java)
+                .run { context ->
+                    val executor = context.getBean<ThreadPoolTaskExecutor>("outboxTaskExecutor")
+                    val coordinator = context.getBean<PartitionCoordinator>()
+                    val probe = ExecutorProbe(executor, phase = coordinator.phase)
+                    context.sourceApplicationContext.beanFactory.registerSingleton("executorProbe", probe)
+
+                    context.sourceApplicationContext.pause()
+                    context.sourceApplicationContext.restart()
+
+                    assertThat(probe.ranOnStart).isTrue()
+                }
+        }
+
+        @Test
         fun `creates default outboxTaskExecutor with default pool sizes`() {
             contextRunner
                 .withUserConfiguration(MinimalTestConfig::class.java)
@@ -1001,5 +1021,30 @@ class OutboxCoreAutoConfigurationTest {
         companion object {
             val events = mutableListOf<String>()
         }
+    }
+
+    private class ExecutorProbe(
+        private val executor: TaskExecutor,
+        private val phase: Int,
+    ) : SmartLifecycle {
+        var ranOnStart = false
+            private set
+
+        private var running = false
+
+        override fun start() {
+            val done = CountDownLatch(1)
+            executor.execute { done.countDown() }
+            ranOnStart = done.await(2, TimeUnit.SECONDS)
+            running = true
+        }
+
+        override fun stop() {
+            running = false
+        }
+
+        override fun isRunning(): Boolean = running
+
+        override fun getPhase(): Int = phase
     }
 }

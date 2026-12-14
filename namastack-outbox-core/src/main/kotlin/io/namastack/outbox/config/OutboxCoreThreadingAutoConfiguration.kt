@@ -21,6 +21,14 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler
 @ConditionalOnSingleRuntimeMode
 @ConditionalOnProperty(name = ["namastack.outbox.enabled"], havingValue = "true", matchIfMissing = true)
 class OutboxCoreThreadingAutoConfiguration {
+    private companion object {
+        /**
+         * Below the phase of every outbox lifecycle bean: the executor runs before they start and
+         * until they have stopped. A starting coordinator may wait for a run that needs the executor.
+         */
+        const val EXECUTOR_PHASE = -1
+    }
+
     @Bean("outboxTaskExecutor", autowireCandidate = false)
     @ConditionalOnMissingBean(name = ["outboxTaskExecutor"])
     @ConditionalOnThreading(Threading.PLATFORM)
@@ -33,6 +41,7 @@ class OutboxCoreThreadingAutoConfiguration {
             .maxPoolSize(properties.toRuntimeSettings().processing.executorMaxPoolSize)
             .threadNamePrefix("outbox-proc-")
             .build()
+            .also { it.phase = EXECUTOR_PHASE }
 
     @Bean("outboxTaskExecutor", autowireCandidate = false)
     @ConditionalOnMissingBean(name = ["outboxTaskExecutor"])
