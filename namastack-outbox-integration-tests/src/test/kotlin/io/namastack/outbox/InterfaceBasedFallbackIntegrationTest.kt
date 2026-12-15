@@ -20,6 +20,7 @@ import org.springframework.transaction.annotation.Propagation
 import org.springframework.transaction.annotation.Transactional
 import org.springframework.transaction.support.TransactionTemplate
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit.SECONDS
 
 /**
@@ -215,7 +216,7 @@ class InterfaceBasedFallbackIntegrationTest {
             payload: Any,
             metadata: OutboxRecordMetadata,
         ) {
-            handledEvents.computeIfAbsent("GenericHandlerWithFallback") { mutableListOf() }.add(payload)
+            handledEvents.computeIfAbsent("GenericHandlerWithFallback") { CopyOnWriteArrayList() }.add(payload)
             throw RuntimeException("Handler failure for: $payload")
         }
 
@@ -223,7 +224,7 @@ class InterfaceBasedFallbackIntegrationTest {
             payload: Any,
             context: OutboxFailureContext,
         ) {
-            fallbackCalls.computeIfAbsent("GenericHandlerWithFallback") { mutableListOf() }.add(context)
+            fallbackCalls.computeIfAbsent("GenericHandlerWithFallback") { CopyOnWriteArrayList() }.add(context)
         }
     }
 
@@ -233,7 +234,7 @@ class InterfaceBasedFallbackIntegrationTest {
             payload: TypedFailureEvent,
             metadata: OutboxRecordMetadata,
         ) {
-            handledEvents.computeIfAbsent("TypedHandlerWithFallback") { mutableListOf() }.add(payload)
+            handledEvents.computeIfAbsent("TypedHandlerWithFallback") { CopyOnWriteArrayList() }.add(payload)
             throw RuntimeException("Typed handler failure")
         }
 
@@ -241,7 +242,7 @@ class InterfaceBasedFallbackIntegrationTest {
             payload: TypedFailureEvent,
             context: OutboxFailureContext,
         ) {
-            fallbackCalls.computeIfAbsent("TypedHandlerWithFallback") { mutableListOf() }.add(context)
+            fallbackCalls.computeIfAbsent("TypedHandlerWithFallback") { CopyOnWriteArrayList() }.add(context)
         }
     }
 
@@ -251,7 +252,7 @@ class InterfaceBasedFallbackIntegrationTest {
             payload: OverloadedInterfaceFailureEvent,
             metadata: OutboxRecordMetadata,
         ) {
-            handledEvents.computeIfAbsent("OverloadedTypedHandlerWithFallback") { mutableListOf() }.add(payload)
+            handledEvents.computeIfAbsent("OverloadedTypedHandlerWithFallback") { CopyOnWriteArrayList() }.add(payload)
             throw RuntimeException("Overloaded interface handler failure")
         }
 
@@ -265,7 +266,7 @@ class InterfaceBasedFallbackIntegrationTest {
             payload: OverloadedInterfaceFailureEvent,
             context: OutboxFailureContext,
         ) {
-            fallbackCalls.computeIfAbsent("OverloadedTypedHandlerWithFallback") { mutableListOf() }.add(context)
+            fallbackCalls.computeIfAbsent("OverloadedTypedHandlerWithFallback") { CopyOnWriteArrayList() }.add(context)
         }
 
         @OutboxFallbackHandler
@@ -281,7 +282,7 @@ class InterfaceBasedFallbackIntegrationTest {
             payload: SuccessfulFallbackEvent,
             metadata: OutboxRecordMetadata,
         ) {
-            handledEvents.computeIfAbsent("FallbackWithSuccessCompletion") { mutableListOf() }.add(payload)
+            handledEvents.computeIfAbsent("FallbackWithSuccessCompletion") { CopyOnWriteArrayList() }.add(payload)
             throw RuntimeException("Handler failure")
         }
 
@@ -289,7 +290,7 @@ class InterfaceBasedFallbackIntegrationTest {
             payload: SuccessfulFallbackEvent,
             context: OutboxFailureContext,
         ) {
-            fallbackCalls.computeIfAbsent("FallbackWithSuccessCompletion") { mutableListOf() }.add(context)
+            fallbackCalls.computeIfAbsent("FallbackWithSuccessCompletion") { CopyOnWriteArrayList() }.add(context)
             // Successful fallback - no exception
         }
     }
@@ -300,7 +301,7 @@ class InterfaceBasedFallbackIntegrationTest {
             payload: FallbackExceptionEvent,
             metadata: OutboxRecordMetadata,
         ) {
-            handledEvents.computeIfAbsent("FallbackWithException") { mutableListOf() }.add(payload)
+            handledEvents.computeIfAbsent("FallbackWithException") { CopyOnWriteArrayList() }.add(payload)
             throw RuntimeException("Handler failure")
         }
 
@@ -308,7 +309,7 @@ class InterfaceBasedFallbackIntegrationTest {
             payload: FallbackExceptionEvent,
             context: OutboxFailureContext,
         ) {
-            fallbackCalls.computeIfAbsent("FallbackWithException") { mutableListOf() }.add(context)
+            fallbackCalls.computeIfAbsent("FallbackWithException") { CopyOnWriteArrayList() }.add(context)
             throw RuntimeException("Fallback also fails")
         }
     }
