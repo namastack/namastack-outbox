@@ -3,9 +3,9 @@ IF NOT EXISTS(SELECT *
               WHERE TABLE_NAME = 'outbox_record')
 CREATE TABLE outbox_record
 (
-    id             VARCHAR(255)  NOT NULL,
-    status         VARCHAR(20)   NOT NULL,
-    record_key     VARCHAR(255)  NOT NULL,
+    id             NVARCHAR(255) NOT NULL,
+    status         NVARCHAR(20)  NOT NULL,
+    record_key     NVARCHAR(255) NOT NULL,
     record_type    VARCHAR(255)  NOT NULL,
     payload        NVARCHAR(MAX) NOT NULL,
     context        NVARCHAR(MAX) NULL,
@@ -54,10 +54,10 @@ IF NOT EXISTS(SELECT *
               WHERE TABLE_NAME = 'outbox_instance')
 CREATE TABLE outbox_instance
 (
-    instance_id    VARCHAR(255) NOT NULL,
+    instance_id    NVARCHAR(255) NOT NULL,
     hostname       VARCHAR(255) NOT NULL,
     port           INT          NOT NULL,
-    status         VARCHAR(50)  NOT NULL,
+    status         NVARCHAR(50) NOT NULL,
     started_at     DATETIME2(6) NOT NULL,
     last_heartbeat DATETIME2(6) NOT NULL,
     created_at     DATETIME2(6) NOT NULL,
@@ -74,7 +74,7 @@ IF NOT EXISTS(SELECT *
 CREATE TABLE outbox_partition
 (
     partition_number INT          NOT NULL,
-    instance_id      VARCHAR(255),
+    instance_id      NVARCHAR(255) NULL,
     version          BIGINT       NOT NULL DEFAULT 0,
     updated_at       DATETIME2(6) NOT NULL
         PRIMARY KEY (partition_number),
