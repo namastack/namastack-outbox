@@ -3,9 +3,9 @@ IF NOT EXISTS(SELECT *
               WHERE TABLE_NAME = 'outbox_record')
 CREATE TABLE outbox_record
 (
-    id             VARCHAR(255)  NOT NULL,
-    status         VARCHAR(20)   NOT NULL,
-    record_key     VARCHAR(255)  NOT NULL,
+    id             NVARCHAR(255) NOT NULL,
+    status         NVARCHAR(20)  NOT NULL,
+    record_key     NVARCHAR(255) NOT NULL,
     record_type    VARCHAR(255)  NOT NULL,
     payload        NVARCHAR(MAX) NOT NULL,
     context        NVARCHAR(MAX) NULL,
