@@ -38,7 +38,8 @@ object JdbcOutboxPersistenceFactory {
         clock: Clock,
         tableNameResolver: JdbcTableNameResolver = DefaultJdbcTableNameResolver(),
     ): OutboxRuntimePersistence {
-        val jdbcClient = JdbcClient.create(dataSource)
+        val jdbc = NamedParameterJdbcTemplate(dataSource)
+        val jdbcClient = JdbcClient.create(jdbc)
         val transactionTemplate = TransactionTemplate(transactionManager)
         val recordTable = tableNameResolver.outboxRecord
         val recordQueries by lazy {
@@ -48,7 +49,7 @@ object JdbcOutboxPersistenceFactory {
         return OutboxRuntimePersistence(
             recordRepository =
                 JdbcOutboxRecordRepository(
-                    jdbcClient = jdbcClient,
+                    jdbc = jdbc,
                     transactionTemplate = transactionTemplate,
                     entityMapper = JdbcOutboxRecordEntityMapper(payloadSerializer),
                     clock = clock,
@@ -68,7 +69,7 @@ object JdbcOutboxPersistenceFactory {
                 ),
             completionWriter =
                 JdbcOutboxCompletionBatchWriter(
-                    jdbc = NamedParameterJdbcTemplate(dataSource),
+                    jdbc = jdbc,
                     transactions = transactionTemplate,
                     queries = { recordQueries },
                 ),

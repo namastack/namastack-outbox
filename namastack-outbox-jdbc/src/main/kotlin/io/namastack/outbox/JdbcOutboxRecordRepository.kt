@@ -2,34 +2,43 @@ package io.namastack.outbox
 
 import io.namastack.outbox.OutboxRecordRepository.Companion.MAX_RECORD_KEYS_PER_FETCH
 import io.namastack.outbox.query.JdbcOutboxRecordQueries
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import org.springframework.jdbc.core.namedparam.SqlParameterSource
 import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.transaction.support.TransactionTemplate
+import java.sql.Statement
 import java.time.Instant
 
 /**
  * JDBC implementation of [OutboxRecordRepository].
  *
- * This implementation uses Spring's JdbcClient to persist and query outbox records
- * from a relational database.
+ * This implementation uses Spring's [JdbcClient] for queries and updates, and
+ * [NamedParameterJdbcTemplate] for individual and batched inserts.
  *
- * @param jdbcClient JDBC client for database operations
+ * @param jdbc JDBC template for individual and batch operations
  * @param transactionTemplate Transaction template for programmatic transaction management
  * @param entityMapper Mapper for converting between domain objects and entities
  * @param clock Clock for time-based operations
+ * @param scheduling Configuration for outbox record scheduling
  * @param queries Supplies the SQL statements on first use, so construction opens no connection
  *
  * @author Roland Beisel
  * @since 1.0.0
  */
 internal open class JdbcOutboxRecordRepository(
-    private val jdbcClient: JdbcClient,
+    private val jdbc: NamedParameterJdbcTemplate,
     private val transactionTemplate: TransactionTemplate,
     private val entityMapper: JdbcOutboxRecordEntityMapper,
     private val clock: java.time.Clock,
+    scheduling: OutboxProperties.Scheduling = OutboxProperties.Scheduling(),
     queries: () -> JdbcOutboxRecordQueries,
 ) : OutboxRecordRepository {
+    private val jdbcClient = JdbcClient.create(jdbc)
     private val rowMapper = JdbcOutboxRecordEntityRowMapper()
     private val sql by lazy(queries)
+
+    private val writeBatchSize = scheduling.batchSize
 
     /**
      * Creates a new outbox record.
@@ -39,10 +48,30 @@ internal open class JdbcOutboxRecordRepository(
      */
     override fun <T> create(record: OutboxRecord<T>): OutboxRecord<T> =
         transactionTemplate.execute {
-            val entity = entityMapper.map(record)
-            insert(entity)
+            jdbc.update(sql.insertRecord, insertParameters(entityMapper.map(record)))
             record
         }
+
+    /**
+     * Inserts records in bounded JDBC batches within a single transaction.
+     *
+     * All batches use the configured transaction template. A failed insert rolls back the transaction.
+     *
+     * @param records The outbox records to create
+     */
+    override fun createAll(records: List<OutboxRecord<*>>) {
+        if (records.isEmpty()) return
+
+        transactionTemplate.executeWithoutResult {
+            records.asSequence().chunked(writeBatchSize).forEach { batch ->
+                val parameters = Array(batch.size) { insertParameters(entityMapper.map(batch[it])) }
+                val counts = jdbc.batchUpdate(sql.insertRecord, parameters)
+                check(counts.size == batch.size && counts.all { it == 1 || it == Statement.SUCCESS_NO_INFO }) {
+                    "Outbox insert batch did not insert every record"
+                }
+            }
+        }
+    }
 
     /**
      * Updates only the processing state of an existing record. Does nothing if the record no longer exists.
@@ -421,26 +450,26 @@ internal open class JdbcOutboxRecordRepository(
     }
 
     /**
-     * Inserts a new record into the database.
+     * Maps an entity to the named parameters used by individual and batched inserts.
+     *
+     * @param entity The outbox record entity to insert
+     * @return Parameters for the record insert statement
      */
-    private fun insert(entity: JdbcOutboxRecordEntity) {
-        jdbcClient
-            .sql(sql.insertRecord)
-            .param("id", entity.id)
-            .param("status", entity.status.name)
-            .param("recordKey", entity.recordKey)
-            .param("recordType", entity.recordType)
-            .param("payload", entity.payload)
-            .param("context", entity.context)
-            .param("partitionNo", entity.partitionNo)
-            .param("createdAt", entity.createdAt.toTimestamp())
-            .param("completedAt", entity.completedAt?.toTimestamp())
-            .param("failureCount", entity.failureCount)
-            .param("failureReason", entity.failureReason)
-            .param("nextRetryAt", entity.nextRetryAt.toTimestamp())
-            .param("handlerId", entity.handlerId)
-            .update()
-    }
+    private fun insertParameters(entity: JdbcOutboxRecordEntity): SqlParameterSource =
+        MapSqlParameterSource()
+            .addValue("id", entity.id)
+            .addValue("status", entity.status.name)
+            .addValue("recordKey", entity.recordKey)
+            .addValue("recordType", entity.recordType)
+            .addValue("payload", entity.payload)
+            .addValue("context", entity.context)
+            .addValue("partitionNo", entity.partitionNo)
+            .addValue("createdAt", entity.createdAt.toTimestamp())
+            .addValue("completedAt", entity.completedAt?.toTimestamp())
+            .addValue("failureCount", entity.failureCount)
+            .addValue("failureReason", entity.failureReason)
+            .addValue("nextRetryAt", entity.nextRetryAt.toTimestamp())
+            .addValue("handlerId", entity.handlerId)
 
     /**
      * Finds all records with the specified status.

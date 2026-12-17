@@ -43,6 +43,26 @@ class OutboxServiceTest {
         TransactionSynchronizationManager.clear()
     }
 
+    @Test
+    fun `scheduleMany writes handler records together with keys selected per payload`() {
+        val first = TestPayload("first")
+        val second = TestPayload("second")
+        val records = slot<List<OutboxRecord<*>>>()
+        val handlers = listOf(createTypedMockHandler("handler1"), createTypedMockHandler("handler2"))
+        every { handlerRegistry.getHandlersForPayloadType(TestPayload::class) } returns handlers
+        every { handlerRegistry.getGenericHandlers(any(), any()) } returns emptyList()
+
+        outboxService.scheduleMany(listOf(first, second)) { payload -> if (payload == first) "order-1" else null }
+
+        verify(exactly = 1) { outboxRecordRepository.createAll(capture(records)) }
+        assertThat(records.captured.map { it.payload }).containsExactly(first, first, second, second)
+        val handlerIds = records.captured.map { it.handlerId }
+        assertThat(handlerIds).containsExactly("handler1", "handler2", "handler1", "handler2")
+        val keys = records.captured.map { it.key }
+        assertThat(keys.take(2)).containsExactly("order-1", "order-1")
+        assertThat(keys[2]).isNotBlank().isNotEqualTo("order-1").isEqualTo(keys[3])
+    }
+
     @Nested
     @DisplayName("schedule()")
     inner class ScheduleTests {

@@ -11,6 +11,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.namastack.outbox.completion.OutboxCompletionDirectPersistence
 import io.namastack.outbox.completion.OutboxRecordCompleter
+import io.namastack.outbox.config.MongoOutboxAutoConfiguration
 import io.namastack.outbox.config.MongoOutboxConfigurationProperties
 import io.namastack.outbox.handler.invoker.OutboxHandlerInvoker
 import io.namastack.outbox.instance.OutboxInstanceRegistry
@@ -27,7 +28,12 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
+import org.springframework.beans.factory.getBean
+import org.springframework.boot.autoconfigure.AutoConfigurations
+import org.springframework.boot.test.context.runner.ApplicationContextRunner
 import org.springframework.core.task.TaskExecutor
+import org.springframework.dao.DataIntegrityViolationException
+import org.springframework.data.mongodb.MongoDatabaseFactory
 import org.springframework.data.mongodb.MongoTransactionManager
 import org.springframework.data.mongodb.core.MongoTemplate
 import org.springframework.data.mongodb.core.query.Criteria
@@ -54,7 +60,7 @@ class MongoBulkRecordLoadingIntegrationTest {
     private val now = Instant.parse("2026-01-01T12:00:00Z")
     private val clock = Clock.fixed(now, UTC)
     private val serializer = CountingSerializer()
-    private val commands = ReadCommandCounter()
+    private val commands = OutboxCommandCounter()
     private val collectionName = MongoOutboxRecordEntity.COLLECTION_NAME
     private lateinit var client: MongoClient
     private lateinit var mongoTemplate: MongoTemplate
@@ -81,6 +87,64 @@ class MongoBulkRecordLoadingIntegrationTest {
         } finally {
             client.close()
         }
+    }
+
+    @Test
+    fun `createAll replaces individual insert commands with bounded batch inserts`() {
+        val records = List(257) { record("record-$it", "batch") }
+        val transactions = TransactionTemplate(MongoTransactionManager(mongoTemplate.mongoDatabaseFactory))
+        mongoTemplate.createCollection(collectionName)
+
+        transactions.executeWithoutResult { records.forEach { repository.create(it) } }
+
+        assertThat(commands.inserts.get()).isEqualTo(257)
+        repository.deleteByStatus(OutboxRecordStatus.NEW)
+        commands.inserts.set(0)
+
+        transactions.executeWithoutResult { repository.createAll(records) }
+
+        assertThat(commands.inserts.get()).isEqualTo(2)
+        assertThat(repository.findPendingRecords().map { it.id })
+            .containsExactlyInAnyOrderElementsOf(records.map { it.id })
+    }
+
+    @Test
+    fun `write batch size controls the number of records per MongoDB insert`() {
+        val records = List(3) { record("record-$it", "batch") }
+        mongoTemplate.createCollection(collectionName)
+
+        ApplicationContextRunner()
+            .withConfiguration(AutoConfigurations.of(MongoOutboxAutoConfiguration::class.java))
+            .withBean(MongoDatabaseFactory::class.java, { mongoTemplate.mongoDatabaseFactory })
+            .withBean(MongoTemplate::class.java, { mongoTemplate })
+            .withBean(OutboxPayloadSerializer::class.java, { serializer })
+            .withPropertyValues("namastack.outbox.scheduling.batch-size=2")
+            .run { context ->
+                val configuredRepository = context.getBean<OutboxRecordRepository>()
+                context.getBean<TransactionTemplate>("outboxMongoTransactionTemplate").executeWithoutResult {
+                    configuredRepository.createAll(records)
+                }
+
+                assertThat(commands.inserts.get()).isEqualTo(2)
+                assertThat(configuredRepository.findPendingRecords()).hasSize(3)
+            }
+    }
+
+    @Test
+    fun `createAll rolls back earlier batches when a later insert fails`() {
+        create("existing", "batch")
+        val records = List(256) { record("record-$it", "batch") }
+        val transactions = TransactionTemplate(MongoTransactionManager(mongoTemplate.mongoDatabaseFactory))
+        commands.inserts.set(0)
+
+        assertThatThrownBy {
+            transactions.executeWithoutResult {
+                repository.createAll(records + record("existing", "batch"))
+            }
+        }.isInstanceOf(DataIntegrityViolationException::class.java)
+
+        assertThat(commands.inserts.get()).isEqualTo(2)
+        assertThat(repository.findPendingRecords().map { it.id }).containsExactly("existing")
     }
 
     @Test
@@ -426,23 +490,29 @@ class MongoBulkRecordLoadingIntegrationTest {
         retry: Instant = now,
         status: OutboxRecordStatus = OutboxRecordStatus.NEW,
         target: OutboxRecordRepository = repository,
+    ): OutboxRecord<String> = target.create(record(id, key, created, retry, status))
+
+    private fun record(
+        id: String,
+        key: String,
+        created: Instant = now,
+        retry: Instant = now,
+        status: OutboxRecordStatus = OutboxRecordStatus.NEW,
     ): OutboxRecord<String> =
-        target.create(
-            OutboxRecord.restore(
-                id = id,
-                recordKey = key,
-                payload = "payload-$id",
-                context = mapOf("trace" to "original"),
-                partition = 1,
-                createdAt = created,
-                status = status,
-                completedAt = if (status == OutboxRecordStatus.COMPLETED) now else null,
-                failureCount = 0,
-                failureException = null,
-                failureReason = null,
-                nextRetryAt = retry,
-                handlerId = "handler",
-            ),
+        OutboxRecord.restore(
+            id = id,
+            recordKey = key,
+            payload = "payload-$id",
+            context = mapOf("trace" to "original"),
+            partition = 1,
+            createdAt = created,
+            status = status,
+            completedAt = if (status == OutboxRecordStatus.COMPLETED) now else null,
+            failureCount = 0,
+            failureException = null,
+            failureReason = null,
+            nextRetryAt = retry,
+            handlerId = "handler",
         )
 
     private fun completed(record: OutboxRecord<*>): OutboxRecord<*> =
@@ -486,12 +556,14 @@ class MongoBulkRecordLoadingIntegrationTest {
         }
     }
 
-    private class ReadCommandCounter : CommandListener {
+    private class OutboxCommandCounter : CommandListener {
         val finds = AtomicInteger()
         val reads = AtomicInteger()
+        val inserts = AtomicInteger()
 
         override fun commandStarted(event: CommandStartedEvent) {
             if (event.commandName == "find") finds.incrementAndGet()
+            if (event.commandName == "insert") inserts.incrementAndGet()
             if (event.commandName in setOf("find", "getMore", "aggregate", "distinct")) reads.incrementAndGet()
         }
     }

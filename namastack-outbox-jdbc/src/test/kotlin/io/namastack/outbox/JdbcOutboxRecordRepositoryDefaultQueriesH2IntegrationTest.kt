@@ -1,7 +1,7 @@
 package io.namastack.outbox
 
 import io.namastack.outbox.query.DefaultJdbcOutboxRecordQueries
-import org.springframework.jdbc.core.simple.JdbcClient
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.transaction.support.TransactionTemplate
 import java.time.Clock
 import javax.sql.DataSource
@@ -20,7 +20,7 @@ class JdbcOutboxRecordRepositoryDefaultQueriesH2IntegrationTest : AbstractJdbcOu
         clock: Clock,
     ): OutboxRecordRepository =
         JdbcOutboxRecordRepository(
-            jdbcClient = JdbcClient.create(source),
+            jdbc = NamedParameterJdbcTemplate(source),
             transactionTemplate = transactions,
             entityMapper = JdbcOutboxRecordEntityMapper(serializer),
             clock = clock,

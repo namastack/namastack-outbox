@@ -20,6 +20,7 @@ import java.time.Duration
  * @param mode Runtime implementation selected during application bootstrap
  * @param processingGroups Opt-in processing group scheduling
  * @param completionBatching Configuration for batching processing-state updates and successful record deletions
+ * @param scheduling Configuration for outbox record scheduling
  *
  * @author Roland Beisel
  * @since 0.1.0
@@ -35,7 +36,18 @@ data class OutboxProperties(
     var mode: OutboxRuntimeMode = OutboxRuntimeMode.SINGLE,
     var processingGroups: OutboxProcessingGroupSettings = OutboxProcessingGroupSettings(),
     var completionBatching: CompletionBatching = CompletionBatching(),
+    var scheduling: Scheduling = Scheduling(),
 ) {
+    /**
+     * Configuration for outbox record scheduling.
+     *
+     * @param batchSize Maximum number of records per scheduling insert batch. Must be positive.
+     * @since 2.1.0
+     */
+    data class Scheduling(
+        val batchSize: Int = 256,
+    )
+
     /**
      * Settings for batching processing-state updates and successful record deletions.
      *

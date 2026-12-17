@@ -17,6 +17,7 @@ import org.springframework.boot.autoconfigure.ImportAutoConfiguration
 import org.springframework.boot.jdbc.autoconfigure.JdbcClientAutoConfiguration
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase
 import org.springframework.boot.jdbc.test.autoconfigure.JdbcTest
+import org.springframework.dao.DuplicateKeyException
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.test.annotation.DirtiesContext
@@ -77,6 +78,38 @@ abstract class AbstractJdbcOutboxRecordRepositoryIntegrationTest {
         JdbcOutboxPersistenceFactory
             .create(source, transactions.transactionManager!!, serializer, clock)
             .recordRepository
+
+    @Test
+    fun `createAll persists records across JDBC batches`() {
+        val records = List(257) { batchRecord() }
+
+        repository.createAll(records)
+
+        val expectedIds = records.map { it.id }.sorted()
+        assertThat(repository.findPendingRecords().map { it.id }).containsExactlyElementsOf(expectedIds)
+    }
+
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    fun `createAll rolls back earlier batches when a later insert fails`() {
+        val records = List(256) { batchRecord() }
+
+        assertThatThrownBy {
+            transactions.executeWithoutResult {
+                repository.createAll(records + records.first())
+            }
+        }.isInstanceOf(DuplicateKeyException::class.java)
+
+        assertThat(repository.findPendingRecords()).isEmpty()
+    }
+
+    private fun batchRecord(): OutboxRecord<String> =
+        OutboxRecord
+            .Builder<String>()
+            .key("batch")
+            .payload("payload")
+            .handlerId("handler")
+            .build(clock)
 
     @Test
     fun `findIncompleteRecordPages keeps key boundaries and orders by creation time`() {

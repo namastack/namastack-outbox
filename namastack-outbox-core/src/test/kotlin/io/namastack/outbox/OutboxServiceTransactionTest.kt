@@ -94,6 +94,7 @@ class OutboxServiceTransactionTest {
         KEY,
         CONTEXT,
         KEY_AND_CONTEXT,
+        BATCH,
         ;
 
         fun schedule(outbox: Outbox) {
@@ -102,6 +103,7 @@ class OutboxServiceTransactionTest {
                 KEY -> outbox.schedule("payload", "key")
                 CONTEXT -> outbox.schedule("payload", mapOf("tenant" to "north"))
                 KEY_AND_CONTEXT -> outbox.schedule("payload", "key", mapOf("tenant" to "north"))
+                BATCH -> outbox.scheduleMany(listOf("payload"))
             }
         }
     }

@@ -33,6 +33,17 @@ interface OutboxRecordRepository {
     fun <T> create(record: OutboxRecord<T>): OutboxRecord<T>
 
     /**
+     * Creates multiple outbox records within the caller's transaction.
+     *
+     * Implementations may batch the inserts and must fail on an existing ID without overwriting
+     * the record.
+     *
+     * @param records The new outbox records
+     * @since 2.1.0
+     */
+    fun createAll(records: List<OutboxRecord<*>>)
+
+    /**
      * Persists the processing state of an existing record: status, completedAt, failureCount,
      * failureReason and nextRetryAt. Payload, context, record key, type, handler, partition and
      * creation time are not written, so changes to the in-memory payload or context are not stored.
