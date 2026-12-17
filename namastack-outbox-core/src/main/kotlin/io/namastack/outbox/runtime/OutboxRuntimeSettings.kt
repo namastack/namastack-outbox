@@ -171,7 +171,8 @@ data class OutboxRuntimeSettings(
     }
 
     /**
-     * @property stopOnFirstFailure Whether batch processing stops after the first failure
+     * @property stopOnFirstFailure Whether an earlier delayed, retrying or failed record blocks
+     * later records with the same processing key
      * @property deleteCompletedRecords Whether successfully processed records are deleted
      * @property executorCorePoolSize Core size of a platform-thread executor
      * @property executorMaxPoolSize Maximum size of a platform-thread executor

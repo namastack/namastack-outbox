@@ -108,7 +108,8 @@ data class OutboxProperties(
     /**
      * Configuration for outbox record processing behavior.
      *
-     * @param stopOnFirstFailure Whether to stop processing on the first failure
+     * @param stopOnFirstFailure Whether an earlier delayed, retrying or failed record blocks
+     * later records with the same processing key
      * @param deleteCompletedRecords Whether to delete completed records after processing
      * @param executorCorePoolSize Core pool size for the processing executor
      * @param executorMaxPoolSize Maximum pool size for the processing executor

@@ -12,11 +12,14 @@ import io.namastack.outbox.handler.method.handler.GenericHandlerMethod
 import io.namastack.outbox.handler.method.handler.TypedHandlerMethod
 import io.namastack.outbox.handler.registry.OutboxHandlerRegistry
 import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.CsvSource
 import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.time.Clock
 import java.time.Instant
@@ -111,6 +114,50 @@ class OutboxServiceTest {
     @Nested
     @DisplayName("schedule()")
     inner class ScheduleTests {
+        @ParameterizedTest
+        @CsvSource(
+            "2025-09-25T09:00:00Z, 2025-09-25T10:00:00.250Z",
+            "2025-09-25T10:00:00.250Z, 2025-09-25T10:00:00.250Z",
+            "2025-09-25T10:00:00.250000001Z, 2025-09-25T10:00:01Z",
+            "2025-09-25T11:00:00Z, 2025-09-25T11:00:00Z",
+            "2025-09-25T11:00:00.000000001Z, 2025-09-25T11:00:01Z",
+        )
+        fun `notBefore sets only the initial eligibility time for every handler`(
+            notBefore: Instant,
+            expected: Instant,
+        ) {
+            val createdAt = now.plusMillis(250)
+            val schedulingClock = Clock.fixed(createdAt, ZoneOffset.UTC)
+            val service = OutboxService(contextCollector, handlerRegistry, outboxRecordRepository, schedulingClock)
+            val records = mutableListOf<OutboxRecord<Any>>()
+            every { contextCollector.collectContext() } returns mapOf("tenant" to "north")
+            every { handlerRegistry.getHandlersForPayloadType(TestPayload::class) } returns
+                listOf(createTypedMockHandler("first"), createTypedMockHandler("second"))
+            every { outboxRecordRepository.create(capture(records)) } answers { firstArg() }
+
+            service.schedule(TestPayload("id"), "key", notBefore)
+
+            assertThat(records.map { it.handlerId }).containsExactly("first", "second")
+            records.forEach { record ->
+                assertThat(record.key).isEqualTo("key")
+                assertThat(record.context).containsEntry("tenant", "north")
+                assertThat(record.createdAt).isEqualTo(createdAt)
+                assertThat(record.nextRetryAt).isEqualTo(expected)
+                assertThat(record.failureCount).isZero()
+                assertThat(record.canBeRetried(Clock.fixed(expected.minusNanos(1), ZoneOffset.UTC))).isFalse()
+                assertThat(record.canBeRetried(Clock.fixed(expected, ZoneOffset.UTC))).isTrue()
+            }
+        }
+
+        @Test
+        fun `rejects a notBefore outside the timestamp range before writing records`() {
+            assertThatThrownBy { outboxService.schedule(TestPayload("id"), "key", Instant.MAX) }
+                .isInstanceOf(IllegalArgumentException::class.java)
+                .hasMessageContaining("notBefore")
+
+            verify { outboxRecordRepository wasNot Called }
+        }
+
         @Test
         fun `selects generic handlers without record IDs before creating records`() {
             val payload = TestPayload("test-id")

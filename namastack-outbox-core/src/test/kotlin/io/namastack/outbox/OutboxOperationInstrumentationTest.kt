@@ -72,18 +72,30 @@ class OutboxOperationInstrumentationTest {
             )
         val payload = SchedulePayload("created")
         val batch = listOf(payload, SchedulePayload("paid"))
+        val notBefore = Instant.parse("2026-01-02T00:00:00Z")
 
         outbox.schedule(payload, "order-1", mapOf("tenant" to "north"))
         outbox.schedule(payload, "order-2")
+        outbox.schedule(payload, "order-3", notBefore)
+        outbox.schedule(payload, "order-4", mapOf("tenant" to "north"), notBefore)
         outbox.schedule(payload, mapOf("tenant" to "south"))
         outbox.schedule(payload)
         outbox.scheduleMany(batch)
-        outbox.scheduleMany(batch) { "order-3" }
+        outbox.scheduleMany(batch) { "order-5" }
 
         assertThat(scheduleInvocations.map { it.recordKey })
-            .containsExactly("order-1", "order-2", "auto-generated", "auto-generated", "batch", "batch")
+            .containsExactly(
+                "order-1",
+                "order-2",
+                "order-3",
+                "order-4",
+                "auto-generated",
+                "auto-generated",
+                "batch",
+                "batch",
+            )
         assertThat(scheduleInvocations.map { it.channel }).containsOnly("orders")
-        assertThat(scheduleInvocations.take(4).map { it.payload }).containsOnly(payload)
+        assertThat(scheduleInvocations.dropLast(2).map { it.payload }).containsOnly(payload)
         assertThat(scheduleInvocations.takeLast(2)).allSatisfy { assertThat(it.payload).isSameAs(batch) }
         assertThat(instrumentationResolutions).hasValue(1)
         assertThat(channelNameProviderResolutions).hasValue(1)

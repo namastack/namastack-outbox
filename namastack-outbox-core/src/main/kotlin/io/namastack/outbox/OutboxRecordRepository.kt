@@ -58,7 +58,7 @@ interface OutboxRecordRepository {
     fun <T> updateProcessingState(record: OutboxRecord<T>): Boolean
 
     /**
-     * Finds all pending outbox records that are ready for processing.
+     * Finds all `NEW` records, including those waiting for their first attempt or a retry.
      * Implementations **must** return records sorted by creation time ascending, then by record ID
      * ascending to resolve equal timestamps. IDs define a stable tie-breaker, not creation order.
      *
@@ -104,9 +104,9 @@ interface OutboxRecordRepository {
      * Finds `FAILED` records whose last scheduled attempt was before the given instant.
      *
      * The age of a failed record is measured by `nextRetryAt`, which keeps the scheduled time of
-     * the last attempt when a record is marked as failed. It is a lower bound for the failure time,
-     * not the exact time the record became `FAILED`: a record created at 10:00 and first processed
-     * and permanently failed at 18:00 still has `nextRetryAt` 10:00.
+     * the last attempt when a record is marked as failed. This is a lower bound for the failure time.
+     * A record created at 10:00, due at 12:00 and permanently failed on its first attempt at 18:00
+     * still has `nextRetryAt` 12:00.
      *
      * Implementations **must** return records sorted by `nextRetryAt` ascending (oldest first)
      * and **must** return at most [limit] records. The method is not scoped to partitions.
@@ -123,7 +123,7 @@ interface OutboxRecordRepository {
     ): List<OutboxRecord<*>>
 
     /**
-     * Finds the `NEW` records of a specific record key, including records whose retry is not yet due.
+     * Finds all `NEW` records of a key, including delayed first attempts and future retries.
      * Implementations **must** return records sorted by creation time ascending, then by record ID
      * ascending, consistently with the predecessor check in [findRecordKeysInPartitions].
      *
@@ -136,8 +136,8 @@ interface OutboxRecordRepository {
      * Loads the same records as [findIncompleteRecordsByRecordKey] for several selected keys.
      *
      * Returns one page for every requested key, including an empty page when no records remain.
-     * Each page retains ascending creation-time and record-ID order. Future retries must remain
-     * in the page so the worker can stop or continue according to its failure-handling settings.
+     * Each page retains ascending creation-time and record-ID order. Delayed first attempts and
+     * future retries must remain in the page so the worker can apply the configured ordering rules.
      *
      * Records are grouped using exact string equality. Applications must use a consistent
      * representation for each record key.
@@ -151,16 +151,16 @@ interface OutboxRecordRepository {
     /**
      * Finds record keys that have due `NEW` records in specific partitions.
      *
-     * The query logic depends on the ignoreRecordKeysWithPreviousFailure flag:
-     * - If true: only record keys with no previous open/failed record (older.completedAt is null) are returned.
-     * - If false: all record keys with pending records are returned, regardless of previous failures.
-     * Previous records are determined by the same creation-time and record-ID ordering used by
-     * [findIncompleteRecordsByRecordKey].
+     * A `NEW` record is due when [OutboxRecord.nextRetryAt] is at or before the current time.
+     * When [ignoreRecordKeysWithPreviousFailure] is true, the oldest incomplete record of the
+     * key must be due. An earlier delayed, retrying or failed record blocks later records.
+     * When false, any due `NEW` record qualifies its key. Both modes use the creation-time
+     * and record-ID ordering of [findIncompleteRecordsByRecordKey].
      *
      * @param partitions List of partition numbers to search in
      * @param batchSize Maximum number of record keys to return
      * @param ignoreRecordKeysWithPreviousFailure Whether to exclude record keys with previous open/failed records
-     * @return List of record keys with pending records in the specified partitions
+     * @return Record keys eligible for processing in the specified partitions
      */
     fun findRecordKeysInPartitions(
         partitions: Set<Int>,
@@ -204,7 +204,7 @@ interface OutboxRecordRepository {
     ): Long
 
     /**
-     * Counts records across the specified partitions by status, regardless of their next retry time.
+     * Counts records across the specified partitions by status, including records that are not yet due.
      *
      * Returns zero without querying the data store when [partitions] is empty.
      * The default implementation calls [countRecordsByPartition] once per partition and sums the
@@ -221,8 +221,8 @@ interface OutboxRecordRepository {
     ): Long = partitions.sumOf { countRecordsByPartition(it, status) }
 
     /**
-     * Finds the earliest creation time of `NEW` records across the specified partitions, regardless of
-     * their next retry time.
+     * Finds the earliest creation time of `NEW` records across the specified partitions,
+     * including records that are not yet due.
      *
      * Returns `null` without querying the data store when [partitions] is empty.
      * Persistence implementations must provide this method using a single query.
@@ -234,8 +234,8 @@ interface OutboxRecordRepository {
     fun findOldestCreatedAtByPartitions(partitions: Set<Int>): Instant?
 
     /**
-     * Finds the earliest next retry time of `NEW` records across the specified partitions that are due
-     * for processing at [now].
+     * Finds the earliest [OutboxRecord.nextRetryAt] among `NEW` records due for a first attempt
+     * or retry at [now] across the specified partitions.
      *
      * Uses the same eligibility predicate as [findRecordKeysInPartitions]:
      * - If [ignoreRecordKeysWithPreviousFailure] is true: records blocked by an earlier incomplete

@@ -8,7 +8,7 @@ package io.namastack.outbox
  */
 enum class OutboxRecordStatus {
     /**
-     * Record is newly created and ready for processing.
+     * Record is pending its first attempt or a retry. It becomes due at [OutboxRecord.nextRetryAt].
      */
     NEW,
 

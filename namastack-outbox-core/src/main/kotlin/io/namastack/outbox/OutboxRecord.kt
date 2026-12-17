@@ -13,18 +13,23 @@ import kotlin.uuid.Uuid
  * Represents an outbox record for implementing the transactional outbox pattern.
  *
  * Stores information that needs to be published reliably after a database transaction
- * has been committed. Tracks processing status and manages retry behavior through
- * failure count and scheduled retry times.
+ * has been committed. Records within a key are ordered by [createdAt] and then by [id].
+ * [nextRetryAt] determines when the record becomes due for its first attempt or a retry.
  *
  * @param T Type of the payload
  * @param id Unique identifier for the outbox record
  * @param key Stored key used for partitioning and ordering, including an encoded processing group
  * @param payload Payload data
+ * @param context Metadata captured when the record was scheduled
+ * @param partition Partition assigned from the stored key
  * @param createdAt Timestamp when the record was created
+ * @param handlerId Identifier of the handler responsible for this delivery
  * @param status Current processing status of the record
  * @param completedAt Timestamp when processing was completed (null if not completed)
  * @param failureCount Number of times this record has failed processing
- * @param nextRetryAt Timestamp for the next retry attempt
+ * @param failureException Exception from the last failure, if available
+ * @param failureReason Message describing the last failure, if available
+ * @param nextRetryAt Earliest time for the first or next processing attempt
  *
  * @author Roland Beisel
  * @since 0.1.0
@@ -78,14 +83,15 @@ class OutboxRecord<T> internal constructor(
         internal set
 
     /**
-     * Number of times this record has failed processing.
-     * Incremented each time processing fails and a retry is scheduled.
+     * Number of failed delivery attempts. A delayed first attempt starts with zero failures.
      */
     var failureCount: Int = failureCount
         internal set
 
     /**
-     * Timestamp when the next retry attempt should be made.
+     * Earliest time the pending record can be processed. Initially this is [createdAt] or
+     * the requested future `notBefore` rounded up to a whole second. Scheduling a retry
+     * replaces it with the time calculated by the retry policy.
      */
     var nextRetryAt: Instant = nextRetryAt
         internal set
@@ -134,10 +140,10 @@ class OutboxRecord<T> internal constructor(
     }
 
     /**
-     * Checks if this record can be retried based on timing and status.
+     * Checks whether a new record is due for its first attempt or a retry.
      *
      * @param clock Clock to use for determining the current time
-     * @return true if the record can be retried, false otherwise
+     * @return true if the record is due and has NEW status
      */
     internal fun canBeRetried(clock: Clock): Boolean = !nextRetryAt.isAfter(Instant.now(clock)) && status == NEW
 
@@ -238,18 +244,30 @@ class OutboxRecord<T> internal constructor(
          * Generates a UUIDv7 ID in the standard 36-character string format using system time.
          * The supplied clock controls record timestamps independently of ID generation.
          *
-         * @param clock Clock to use for timestamps (defaults to system UTC)
+         * @param clock Clock to use for creation and immediate eligibility
          * @return A new OutboxRecord instance
          */
+        fun build(clock: Clock): OutboxRecord<T> = build(clock.instant())
+
+        /**
+         * Builds a new record using the timestamps resolved once for the scheduled payload.
+         *
+         * @param createdAt Creation time used for ordering
+         * @param nextRetryAt Earliest first attempt, defaulting to [createdAt] for immediate delivery
+         * @return A pending record with zero failures
+         * @throws IllegalStateException if the payload or handler ID is missing
+         */
         @OptIn(ExperimentalUuidApi::class)
-        fun build(clock: Clock): OutboxRecord<T> {
+        internal fun build(
+            createdAt: Instant,
+            nextRetryAt: Instant = createdAt,
+        ): OutboxRecord<T> {
             val id = Uuid.generateV7().toString()
             val rk = key ?: id
             val pl = payload ?: error("payload must be set")
             val ctx = context ?: emptyMap()
             val hId = handlerId ?: error("handlerId must be set")
 
-            val now = Instant.now(clock)
             val partition = PartitionHasher.getPartitionForRecordKey(rk)
 
             return OutboxRecord(
@@ -259,12 +277,12 @@ class OutboxRecord<T> internal constructor(
                 payload = pl,
                 context = ctx,
                 partition = partition,
-                createdAt = now,
+                createdAt = createdAt,
                 completedAt = null,
                 failureCount = 0,
                 failureException = null,
                 failureReason = null,
-                nextRetryAt = now,
+                nextRetryAt = nextRetryAt,
                 handlerId = hId,
             )
         }
@@ -280,12 +298,16 @@ class OutboxRecord<T> internal constructor(
          * @param id Unique identifier
          * @param recordKey Record key
          * @param payload Payload
-         * @param partition Partition for this record
+         * @param context Metadata stored with the record
          * @param createdAt Creation timestamp
          * @param status Current status
          * @param completedAt Completion timestamp
          * @param failureCount Number of failures
-         * @param nextRetryAt Next retry timestamp
+         * @param failureException Exception from the last failure, if available
+         * @param failureReason Stored failure message, if available
+         * @param partition Partition for this record
+         * @param nextRetryAt Earliest time for the first or next processing attempt
+         * @param handlerId Identifier of the handler responsible for this delivery
          * @return Restored OutboxRecord instance
          */
         @JvmStatic

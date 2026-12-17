@@ -26,7 +26,7 @@ sealed interface OutboxCompletion {
      * @property completedAt Completion timestamp to persist, if present
      * @property failureCount Number of processing failures to persist
      * @property failureReason Last failure reason to persist, if present
-     * @property nextRetryAt Next retry time to persist
+     * @property nextRetryAt Scheduled time of the next retry, or of the last attempt for a terminal record
      * @author Roland Beisel
      * @since 2.0.0
      */
