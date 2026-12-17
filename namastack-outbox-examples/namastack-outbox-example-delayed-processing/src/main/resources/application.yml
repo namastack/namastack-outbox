@@ -1,0 +1,16 @@
+spring:
+  application:
+    name: namastack-outbox-example-delayed-processing
+
+namastack:
+  outbox:
+    polling:
+      fixed:
+        interval: 200ms
+    processing:
+      stop-on-first-failure: true
+
+logging:
+  level:
+    root: warn
+    io.namastack.demo: info

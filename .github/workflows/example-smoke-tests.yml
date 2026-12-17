@@ -55,6 +55,7 @@ jobs:
       matrix:
         example:
           - namastack-outbox-example-annotation
+          - namastack-outbox-example-delayed-processing
           - namastack-outbox-example-fallback
           - namastack-outbox-example-flyway-jdbc
           - namastack-outbox-example-h2
