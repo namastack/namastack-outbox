@@ -7,7 +7,8 @@ lines. Users should run the latest available patch release in their selected lin
 
 | Version           | Status                                     | Supported          |
 |-------------------|--------------------------------------------|--------------------|
-| 2.0.x             | Current release line (starting with 2.0.0) | :white_check_mark: |
+| 2.1.x             | Current release line (starting with 2.1.0) | :white_check_mark: |
+| 2.0.x             | End of security support                    | :x:                |
 | 1.11.x            | Supported release line                     | :white_check_mark: |
 | 1.10.x            | End of security support                    | :x:                |
 | 1.9.x             | End of security support                    | :x:                |
