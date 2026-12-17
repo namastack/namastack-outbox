@@ -2,6 +2,7 @@ package io.namastack.outbox.config
 
 import io.mockk.Called
 import io.mockk.mockk
+import io.mockk.spyk
 import io.mockk.verify
 import io.namastack.outbox.JacksonOutboxPayloadSerializer
 import io.namastack.outbox.OutboxPayloadSerializer
@@ -26,6 +27,7 @@ import org.springframework.boot.jdbc.autoconfigure.DataSourceInitializationAutoC
 import org.springframework.boot.test.context.runner.ApplicationContextRunner
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import org.springframework.jdbc.core.namedparam.SqlParameterSource
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.jdbc.datasource.embedded.EmbeddedDatabaseBuilder
 import org.springframework.jdbc.datasource.embedded.EmbeddedDatabaseType.H2
@@ -50,6 +52,7 @@ class JdbcOutboxSharedTemplateTest {
             .addScript("schema/h2/outbox-tables.sql")
             .build()
     private val jdbc = JdbcTemplate(outboxDataSource)
+    private val outboxJdbc = spyk(NamedParameterJdbcTemplate(outboxDataSource))
     private val record =
         OutboxRecord
             .Builder<String>()
@@ -79,7 +82,7 @@ class JdbcOutboxSharedTemplateTest {
         contextRunner
             .withBean(DataSource::class.java, { applicationDataSource })
             .withBean("outboxJdbcTemplate", NamedParameterJdbcTemplate::class.java, {
-                NamedParameterJdbcTemplate(outboxDataSource)
+                outboxJdbc
             })
             .withBean("outboxTransactionTemplate", TransactionTemplate::class.java, {
                 TransactionTemplate(DataSourceTransactionManager(outboxDataSource))
@@ -103,6 +106,27 @@ class JdbcOutboxSharedTemplateTest {
 
                 assertThat(repository.findIncompleteRecordsByRecordKey("key").map { it.id }).containsExactly(record.id)
                 assertThat(jdbc.queryForObject("SELECT id FROM outbox_record", String::class.java)).isEqualTo(record.id)
+            }
+    }
+
+    @Test
+    fun `write batch size controls the number of records per JDBC batch`() {
+        val records =
+            List(3) {
+                OutboxRecord
+                    .Builder<String>()
+                    .payload("payload")
+                    .handlerId("handler")
+                    .build(clock)
+            }
+
+        customTemplateRunner
+            .withPropertyValues("namastack.outbox.scheduling.batch-size=2")
+            .run { context ->
+                context.getBean<OutboxRecordRepository>().createAll(records)
+
+                verify(exactly = 1) { outboxJdbc.batchUpdate(any(), match<Array<SqlParameterSource>> { it.size == 2 }) }
+                verify(exactly = 1) { outboxJdbc.batchUpdate(any(), match<Array<SqlParameterSource>> { it.size == 1 }) }
             }
     }
 

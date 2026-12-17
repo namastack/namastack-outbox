@@ -7,6 +7,7 @@ import io.namastack.outbox.handler.OutboxHandlerIdentity
 import io.namastack.outbox.handler.OutboxRecordMetadata
 import io.namastack.outbox.handler.OutboxTypedHandlerWithFallback
 import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.awaitility.Awaitility.await
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
@@ -60,6 +61,46 @@ class ProcessingGroupIntegrationTest {
     @AfterEach
     fun releaseBlockedHandler() {
         probe.release.countDown()
+    }
+
+    @Test
+    fun `scheduleMany processes a shared key in stored order within each processing group`() {
+        val events = listOf(Event("created"), Event("paid"), Event("shipped"))
+        scheduler.stop()
+        transactions.executeWithoutResult { outbox.scheduleMany(events) { "order:42" } }
+
+        val pending = repository.findPendingRecords()
+        assertThat(pending).hasSize(9)
+        events.forEach { event ->
+            val deliveries = pending.filter { it.payload == event }
+            assertThat(deliveries.map { it.handlerId to it.key }).containsExactlyInAnyOrder(
+                "invoice" to "~ns.pg1~billing:order:42",
+                "ledger" to "~ns.pg1~billing:order:42",
+                "audit" to "~ns.pg1~audit:order:42",
+            )
+        }
+
+        scheduler.start()
+        await().atMost(10, SECONDS).untilAsserted {
+            assertThat(repository.findCompletedRecords()).hasSize(9)
+        }
+        pending.groupBy { it.processingGroup }.forEach { (group, records) ->
+            val calls = probe.calls.filter { it.metadata.processingGroup == group }
+            assertThat(calls.map { it.metadata.key }).containsOnly("order:42")
+            assertThat(calls.map { it.metadata.recordId }).containsExactlyElementsOf(records.map { it.id })
+        }
+    }
+
+    @Test
+    fun `invalid key in the middle of a batch leaves no earlier deliveries to commit`() {
+        val events = listOf(Event("valid"), Event("~ns.pg1~reserved"), Event("later"))
+        transactions.executeWithoutResult {
+            assertThatThrownBy { outbox.scheduleMany(events) { it.name } }
+                .isInstanceOf(IllegalArgumentException::class.java)
+                .hasMessageContaining("reserved processing-group prefix")
+            assertThat(repository.findPendingRecords()).isEmpty()
+        }
+        assertThat(repository.findPendingRecords()).isEmpty()
     }
 
     @Test

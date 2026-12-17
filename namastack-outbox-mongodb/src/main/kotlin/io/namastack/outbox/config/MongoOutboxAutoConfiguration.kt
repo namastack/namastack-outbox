@@ -6,6 +6,7 @@ import io.namastack.outbox.MongoOutboxPartitionAssignmentRepository
 import io.namastack.outbox.MongoOutboxRecordEntityMapper
 import io.namastack.outbox.MongoOutboxRecordRepository
 import io.namastack.outbox.OutboxPayloadSerializer
+import io.namastack.outbox.OutboxProperties
 import io.namastack.outbox.OutboxRecordRepository
 import io.namastack.outbox.instance.OutboxInstanceRepository
 import io.namastack.outbox.partition.PartitionAssignmentRepository
@@ -45,7 +46,7 @@ import java.time.Clock
 @AutoConfigureBefore(OutboxCoreInfrastructureAutoConfiguration::class)
 @ConditionalOnClass(MongoTemplate::class)
 @ConditionalOnProperty(name = ["namastack.outbox.enabled"], havingValue = "true", matchIfMissing = true)
-@EnableConfigurationProperties(MongoOutboxConfigurationProperties::class)
+@EnableConfigurationProperties(MongoOutboxConfigurationProperties::class, OutboxProperties::class)
 @EnableTransactionManagement(proxyTargetClass = true)
 class MongoOutboxAutoConfiguration {
     /**
@@ -113,6 +114,9 @@ class MongoOutboxAutoConfiguration {
      * @param mongoTemplate MongoTemplate for database operations
      * @param entityMapper Mapper for converting between domain objects and MongoDB documents
      * @param clock Clock for time-based operations
+     * @param collectionNameResolver Resolver for the outbox collection name
+     * @param beanFactory Bean factory for retrieving the outbox MongoDB transaction template
+     * @param outboxProperties Configuration properties for scheduling batch size
      * @return MongoDB outbox record repository implementation
      */
     @Bean
@@ -122,8 +126,17 @@ class MongoOutboxAutoConfiguration {
         entityMapper: MongoOutboxRecordEntityMapper,
         clock: Clock,
         collectionNameResolver: MongoCollectionNameResolver,
+        beanFactory: BeanFactory,
+        outboxProperties: OutboxProperties,
     ): MongoOutboxRecordRepository =
-        MongoOutboxRecordRepository(mongoTemplate, entityMapper, clock, collectionNameResolver)
+        MongoOutboxRecordRepository(
+            mongoTemplate = mongoTemplate,
+            entityMapper = entityMapper,
+            clock = clock,
+            collectionNameResolver = collectionNameResolver,
+            transactionTemplate = beanFactory.getBean<TransactionTemplate>("outboxMongoTransactionTemplate"),
+            scheduling = outboxProperties.scheduling,
+        )
 
     /**
      * Creates a MongoDB-based outbox instance repository.

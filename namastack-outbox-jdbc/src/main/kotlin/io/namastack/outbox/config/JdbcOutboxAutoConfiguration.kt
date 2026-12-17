@@ -7,6 +7,7 @@ import io.namastack.outbox.JdbcOutboxRecordEntityMapper
 import io.namastack.outbox.JdbcOutboxRecordRepository
 import io.namastack.outbox.JdbcTableNameResolver
 import io.namastack.outbox.OutboxPayloadSerializer
+import io.namastack.outbox.OutboxProperties
 import io.namastack.outbox.OutboxRecordRepository
 import io.namastack.outbox.OutboxService
 import io.namastack.outbox.instance.OutboxInstanceRepository
@@ -51,7 +52,7 @@ import javax.sql.DataSource
 @AutoConfigureBefore(OutboxCoreInfrastructureAutoConfiguration::class)
 @ConditionalOnClass(JdbcClient::class, OutboxService::class)
 @ConditionalOnProperty(name = ["namastack.outbox.enabled"], havingValue = "true", matchIfMissing = true)
-@EnableConfigurationProperties(JdbcOutboxConfigurationProperties::class)
+@EnableConfigurationProperties(JdbcOutboxConfigurationProperties::class, OutboxProperties::class)
 class JdbcOutboxAutoConfiguration {
     /**
      * Provides a default Clock bean if none is configured.
@@ -105,6 +106,7 @@ class JdbcOutboxAutoConfiguration {
      * @param jdbcOutboxRecordEntityMapper Mapper for converting between domain objects and entities
      * @param clock Clock for time-based operations
      * @param tableNameResolver Resolver for fully qualified table names
+     * @param outboxProperties Configuration properties for scheduling batch size
      * @return JDBC outbox record repository implementation
      */
     @Bean
@@ -114,14 +116,16 @@ class JdbcOutboxAutoConfiguration {
         jdbcOutboxRecordEntityMapper: JdbcOutboxRecordEntityMapper,
         clock: Clock,
         tableNameResolver: JdbcTableNameResolver,
+        outboxProperties: OutboxProperties,
     ): OutboxRecordRepository {
         val jdbc = beanFactory.getBean<NamedParameterJdbcTemplate>("outboxJdbcTemplate")
 
         return JdbcOutboxRecordRepository(
-            jdbcClient = JdbcClient.create(jdbc),
+            jdbc = jdbc,
             transactionTemplate = beanFactory.getBean<TransactionTemplate>("outboxTransactionTemplate"),
             entityMapper = jdbcOutboxRecordEntityMapper,
             clock = clock,
+            scheduling = outboxProperties.scheduling,
             queries = {
                 JdbcOutboxRecordQueriesFactory.create(
                     JdbcDatabaseType.detect(

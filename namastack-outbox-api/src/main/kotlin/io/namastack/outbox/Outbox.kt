@@ -1,5 +1,7 @@
 package io.namastack.outbox
 
+import java.util.function.Function
+
 /**
  * Public API for scheduling records in the outbox.
  *
@@ -386,4 +388,64 @@ interface Outbox {
      * @see schedule(payload: Any, additionalContext: Map<String, String>)
      */
     fun schedule(payload: Any)
+
+    /**
+     * Schedules multiple independent payloads with an auto-generated UUID key per payload.
+     *
+     * ## Processing Behavior
+     *
+     * This method uses the same handler discovery and global context as [schedule].
+     * Each applicable handler gets its own outbox record. The records are persisted
+     * within the current transaction. The JDBC and MongoDB implementations batch the writes.
+     * An empty list is a no-op.
+     *
+     * @param payloads Domain objects to be processed
+     * @throws IllegalStateException if the list is non-empty and there is no active transaction
+     * @since 2.1.0
+     *
+     * @example
+     * ```kotlin
+     * @Transactional
+     * fun logEvents(events: List<AuditEvent>) {
+     *     outbox.scheduleMany(events)
+     * }
+     * ```
+     */
+    fun scheduleMany(payloads: List<Any>)
+
+    /**
+     * Schedules multiple payloads with an ordering key selected for each payload.
+     *
+     * ## Key Selection
+     *
+     * The selector is called once per payload. Records with the same key follow the same processing
+     * rules as [schedule] with an explicit key. A `null` result generates a unique UUID key for that payload.
+     *
+     * ## Processing Behavior
+     *
+     * This method collects global context from all registered providers and creates a separate record
+     * for each applicable handler. A non-empty list requires an active Spring-managed transaction.
+     * All records participate in that transaction, even if the storage implementation writes several batches.
+     * An empty list is a no-op.
+     *
+     * @param T Type of payload to schedule
+     * @param payloads Domain objects to be processed
+     * @param keySelector Function that returns a processing key or `null` for an auto-generated key
+     * @throws IllegalStateException if the list is non-empty and there is no active transaction
+     * @since 2.1.0
+     *
+     * @example
+     * ```kotlin
+     * @Transactional
+     * fun placeOrders(orders: List<Order>) {
+     *     val saved = orderRepository.saveAll(orders)
+     *     val events = saved.map { OrderPlaced(it.id) }
+     *     outbox.scheduleMany(events) { event -> "order-${event.orderId}" }
+     * }
+     * ```
+     */
+    fun <T : Any> scheduleMany(
+        payloads: List<T>,
+        keySelector: Function<in T, String?>,
+    )
 }

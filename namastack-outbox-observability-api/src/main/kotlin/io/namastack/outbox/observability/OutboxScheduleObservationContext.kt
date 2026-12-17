@@ -6,11 +6,13 @@ import io.namastack.outbox.OutboxChannelNameProvider
 /**
  * Observation context for the scheduling of outbox records.
  *
- * Created when [io.namastack.outbox.Outbox.schedule] is called and captures
- * information about the payload being scheduled.
+ * One observation covers the entire non-empty [io.namastack.outbox.Outbox.scheduleMany] call,
+ * including all handler deliveries and insert batches. Empty lists produce no observation.
  *
- * @param payloadType Simple class name of the payload being scheduled.
- * @param recordKey The record key used for partitioning and ordering.
+ * @param payloadType Simple class name of the single payload or, for `scheduleMany`, of the
+ * supplied list (for example, `ArrayList`). Falls back to `"Unknown"` for unnamed classes.
+ * @param recordKey Explicit key or `"auto-generated"` for a single payload. For `scheduleMany`,
+ * the marker `"batch"` represents the entire call, independent of the selected record keys.
  * @param channel The logical channel name (defaults to `"default"` in OSS mode).
  *
  * @author Roland Beisel

@@ -12,6 +12,12 @@
       "description": "Opt-in processing group scheduling configuration"
     },
     {
+      "name": "namastack.outbox.scheduling",
+      "type": "io.namastack.outbox.OutboxProperties$Scheduling",
+      "sourceType": "io.namastack.outbox.OutboxProperties",
+      "description": "Outbox scheduling configuration"
+    },
+    {
       "name": "namastack.outbox.polling",
       "type": "io.namastack.outbox.OutboxProperties$Polling",
       "sourceType": "io.namastack.outbox.OutboxProperties",
@@ -73,6 +79,13 @@
     }
   ],
   "properties": [
+    {
+      "name": "namastack.outbox.scheduling.batch-size",
+      "type": "java.lang.Integer",
+      "sourceType": "io.namastack.outbox.OutboxProperties$Scheduling",
+      "defaultValue": 256,
+      "description": "Maximum number of outbox records per scheduling insert batch. Must be positive."
+    },
     {
       "name": "namastack.outbox.enabled",
       "type": "java.lang.Boolean",

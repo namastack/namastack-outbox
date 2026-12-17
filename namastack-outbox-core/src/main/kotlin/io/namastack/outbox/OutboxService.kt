@@ -12,6 +12,7 @@ import io.namastack.outbox.processing.OutboxRecordKey
 import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.time.Clock
 import java.time.Instant
+import java.util.function.Function
 import kotlin.reflect.KClass
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
@@ -450,10 +451,54 @@ class OutboxService(
     }
 
     /**
+     * Schedules independent payloads with an auto-generated key per payload.
+     *
+     * @param payloads Domain objects to be processed
+     */
+    override fun scheduleMany(payloads: List<Any>) = scheduleMany(payloads) { null }
+
+    /**
+     * Schedules multiple payloads within one scheduling observation.
+     *
+     * Resolves each payload's key and handlers before passing the records to the repository.
+     *
+     * @param T Type of payload to schedule
+     * @param payloads Domain objects to be processed
+     * @param keySelector Function that returns a processing key or `null` for an auto-generated key
+     */
+    @OptIn(ExperimentalUuidApi::class)
+    override fun <T : Any> scheduleMany(
+        payloads: List<T>,
+        keySelector: Function<in T, String?>,
+    ) {
+        if (payloads.isEmpty()) return
+
+        instrumentation.schedule(
+            invocation =
+                OutboxScheduleInvocation(
+                    payload = payloads,
+                    recordKey = "batch",
+                    channel = channelNameProvider.getChannelName(),
+                ),
+            action = {
+                requireSchedulingTransaction()
+                val records =
+                    payloads.flatMap { payload ->
+                        val key = keySelector.apply(payload) ?: Uuid.generateV7().toString()
+                        buildRecords(payload, key, emptyMap())
+                    }
+                if (records.isNotEmpty()) {
+                    outboxRecordRepository.createAll(records)
+                }
+            },
+        )
+    }
+
+    /**
      * Executes the canonical scheduling operation within the configured instrumentation.
      *
      * @param payload Domain object to schedule.
-     * @param key Business key, encoded with the resolved group when processing groups are enabled.
+     * @param key Business key for the payload.
      * @param additionalContext Event-specific context merged with global context.
      * @param instrumentationKey Logical key exposed to instrumentation.
      */
@@ -471,38 +516,46 @@ class OutboxService(
                     channel = channelNameProvider.getChannelName(),
                 ),
             action = {
-                check(TransactionSynchronizationManager.isActualTransactionActive()) {
-                    "Outbox.schedule requires an active transaction. " +
-                        "Call it within a Spring-managed @Transactional method or TransactionTemplate."
-                }
-
-                // Collect context from providers and merge with additional context
-                val context = contextCollector.collectContext() + additionalContext
-                val createdAt = clock.instant()
-                val schedulingClock = Clock.fixed(createdAt, clock.zone)
-
-                // Discover all applicable handlers for this payload type
-                val handlerIds = collectHandlers(payload, key, context, createdAt).map { it.id }.toSet()
-
-                // Validate every storage key before persisting any part of this fan-out.
-                val recordKeys = handlerIds.associateWith { handlerId -> storageKey(handlerId, key) }
-
-                // Create separate record for each handler
-                // Each record has independent retry/processing state
-                handlerIds.forEach { handlerId ->
-                    val outboxRecord =
-                        OutboxRecord
-                            .Builder<Any>()
-                            .key(recordKeys.getValue(handlerId))
-                            .payload(payload)
-                            .context(context)
-                            .handlerId(handlerId)
-                            .build(schedulingClock)
-
-                    outboxRecordRepository.create(outboxRecord)
-                }
+                requireSchedulingTransaction()
+                buildRecords(payload, key, additionalContext).forEach { outboxRecordRepository.create(it) }
             },
         )
+    }
+
+    private fun requireSchedulingTransaction() {
+        check(TransactionSynchronizationManager.isActualTransactionActive()) {
+            "Outbox.schedule requires an active transaction. " +
+                "Call it within a Spring-managed @Transactional method or TransactionTemplate."
+        }
+    }
+
+    /**
+     * Builds one record per applicable handler, using the same context and creation time for the payload.
+     *
+     * @param payload Domain object to schedule
+     * @param key Business key for the payload
+     * @param additionalContext Event-specific context merged with global context
+     * @return Records ready for persistence
+     */
+    private fun buildRecords(
+        payload: Any,
+        key: String,
+        additionalContext: Map<String, String>,
+    ): List<OutboxRecord<Any>> {
+        val context = contextCollector.collectContext() + additionalContext
+        val createdAt = clock.instant()
+        val schedulingClock = Clock.fixed(createdAt, clock.zone)
+        val handlerIds = collectHandlers(payload, key, context, createdAt).map { it.id }.toSet()
+
+        return handlerIds.map { handlerId ->
+            OutboxRecord
+                .Builder<Any>()
+                .key(storageKey(handlerId, key))
+                .payload(payload)
+                .context(context)
+                .handlerId(handlerId)
+                .build(schedulingClock)
+        }
     }
 
     /**

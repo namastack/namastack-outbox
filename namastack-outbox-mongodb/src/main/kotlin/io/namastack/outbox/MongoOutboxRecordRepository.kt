@@ -8,12 +8,15 @@ import org.springframework.data.mongodb.core.aggregation.AggregationOperation
 import org.springframework.data.mongodb.core.query.Criteria
 import org.springframework.data.mongodb.core.query.Query
 import org.springframework.data.mongodb.core.query.Update
+import org.springframework.transaction.support.TransactionTemplate
 import java.time.Clock
 import java.time.Instant
 
 /**
  * MongoDB implementation of [OutboxRecordRepository].
  *
+ * @param transactionTemplate Joins the caller transaction for all insert batches
+ * @param scheduling Configuration for outbox record scheduling
  * @author Stellar Hold
  * @since 1.5.0
  */
@@ -22,7 +25,11 @@ internal open class MongoOutboxRecordRepository(
     private val entityMapper: MongoOutboxRecordEntityMapper,
     private val clock: Clock,
     private val collectionNameResolver: MongoCollectionNameResolver,
+    private val transactionTemplate: TransactionTemplate,
+    scheduling: OutboxProperties.Scheduling = OutboxProperties.Scheduling(),
 ) : OutboxRecordRepository {
+    private val writeBatchSize = scheduling.batchSize
+
     /**
      * Creates a new outbox record.
      *
@@ -33,6 +40,22 @@ internal open class MongoOutboxRecordRepository(
         val entity = entityMapper.map(record)
         mongoTemplate.insert(entity, collectionNameResolver.outboxRecords)
         return record
+    }
+
+    /**
+     * Inserts records into the outbox collection in bounded batches within the caller's transaction.
+     *
+     * @param records The outbox records to create
+     */
+    override fun createAll(records: List<OutboxRecord<*>>) {
+        if (records.isEmpty()) return
+
+        // Mark the transaction rollback-only even if a serializer throws a checked exception.
+        transactionTemplate.executeWithoutResult {
+            records.asSequence().chunked(writeBatchSize).forEach { batch ->
+                mongoTemplate.insert(batch.map(entityMapper::map), collectionNameResolver.outboxRecords)
+            }
+        }
     }
 
     /**

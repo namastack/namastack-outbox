@@ -1,5 +1,6 @@
 package io.namastack.outbox
 
+import io.mockk.Called
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
@@ -41,6 +42,70 @@ class OutboxServiceTest {
     @AfterEach
     fun clearTransactionState() {
         TransactionSynchronizationManager.clear()
+    }
+
+    @Test
+    fun `scheduleMany writes handler records together with keys selected per payload`() {
+        val first = TestPayload("first")
+        val second = TestPayload("second")
+        val records = slot<List<OutboxRecord<*>>>()
+        val handlers = listOf(createTypedMockHandler("handler1"), createTypedMockHandler("handler2"))
+        every { handlerRegistry.getHandlersForPayloadType(TestPayload::class) } returns handlers
+        every { handlerRegistry.getGenericHandlers(any(), any()) } returns emptyList()
+
+        outboxService.scheduleMany(listOf(first, second)) { payload -> if (payload == first) "order-1" else null }
+
+        verify(exactly = 1) { outboxRecordRepository.createAll(capture(records)) }
+        assertThat(records.captured.map { it.payload }).containsExactly(first, first, second, second)
+        val handlerIds = records.captured.map { it.handlerId }
+        assertThat(handlerIds).containsExactly("handler1", "handler2", "handler1", "handler2")
+        val keys = records.captured.map { it.key }
+        assertThat(keys.take(2)).containsExactly("order-1", "order-1")
+        assertThat(keys[2]).isNotBlank().isNotEqualTo("order-1").isEqualTo(keys[3])
+    }
+
+    @Test
+    fun `scheduleMany generates one key per payload shared by all matching handlers`() {
+        val payload = TestPayload("repeated")
+        val records = slot<List<OutboxRecord<*>>>()
+        every { handlerRegistry.getHandlersForPayloadType(TestPayload::class) } returns
+            listOf(createTypedMockHandler("first"), createTypedMockHandler("second"))
+
+        outboxService.scheduleMany(listOf(payload, payload))
+
+        verify(exactly = 1) { outboxRecordRepository.createAll(capture(records)) }
+        val byKey = records.captured.groupBy { it.key }
+        assertThat(byKey).hasSize(2)
+        byKey.forEach { (key, deliveries) ->
+            assertThat(key).isNotBlank()
+            assertThat(deliveries.map { it.handlerId }).containsExactly("first", "second")
+        }
+    }
+
+    @Test
+    fun `scheduleMany skips the repository when no handler matches any payload`() {
+        val service = OutboxService(contextCollector, OutboxHandlerRegistry(), outboxRecordRepository, clock)
+
+        service.scheduleMany(listOf(TestPayload("first"), TestPayload("second")))
+
+        verify { outboxRecordRepository wasNot Called }
+    }
+
+    @Test
+    fun `scheduleMany resolves each payload type independently and skips unhandled payloads`() {
+        val first = TestPayload("first")
+        val second = BaseEvent("second")
+        val records = slot<List<OutboxRecord<*>>>()
+        every { handlerRegistry.getHandlersForPayloadType(TestPayload::class) } returns
+            listOf(createTypedMockHandler("specific"))
+        every { handlerRegistry.getHandlersForPayloadType(BaseEvent::class) } returns
+            listOf(createTypedMockHandler("base"))
+
+        outboxService.scheduleMany(listOf(first, "unhandled", second))
+
+        verify(exactly = 1) { outboxRecordRepository.createAll(capture(records)) }
+        assertThat(records.captured.map { it.payload }).containsExactly(first, first, second)
+        assertThat(records.captured.map { it.handlerId }).containsExactly("specific", "base", "base")
     }
 
     @Nested
