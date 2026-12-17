@@ -27,6 +27,17 @@ class OutboxServiceTransactionTest {
         TransactionSynchronizationManager.clear()
     }
 
+    @Test
+    fun `empty batches skip transaction checks instrumentation and scheduling work`() {
+        val instrumentation = mockk<OutboxInstrumentation>()
+        val outbox = service(instrumentation)
+
+        outbox.scheduleMany(emptyList())
+        outbox.scheduleMany(emptyList<String>()) { error("Unexpected key selection") }
+
+        verify { listOf(instrumentation, contextCollector, handlerRegistry, recordRepository) wasNot Called }
+    }
+
     @ParameterizedTest
     @EnumSource(ScheduleOverload::class)
     fun `rejects scheduling without a transaction before any scheduling work`(overload: ScheduleOverload) {
@@ -95,6 +106,7 @@ class OutboxServiceTransactionTest {
         CONTEXT,
         KEY_AND_CONTEXT,
         BATCH,
+        BATCH_WITH_SELECTOR,
         ;
 
         fun schedule(outbox: Outbox) {
@@ -104,6 +116,7 @@ class OutboxServiceTransactionTest {
                 CONTEXT -> outbox.schedule("payload", mapOf("tenant" to "north"))
                 KEY_AND_CONTEXT -> outbox.schedule("payload", "key", mapOf("tenant" to "north"))
                 BATCH -> outbox.scheduleMany(listOf("payload"))
+                BATCH_WITH_SELECTOR -> outbox.scheduleMany(listOf("payload")) { error("Unexpected key selection") }
             }
         }
     }

@@ -22,6 +22,7 @@ import io.namastack.outbox.observability.OutboxRecordProcessingObservationContex
 import io.namastack.outbox.partition.PartitionAssignmentRepository
 import io.namastack.outbox.processor.OutboxRecordProcessorChainInvoker
 import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.catchThrowable
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -94,6 +95,40 @@ class OutboxObservabilityCoreIntegrationTest {
                     "user.process.after",
                     "user.record.after",
                 )
+        }
+    }
+
+    @Test
+    fun `scheduleMany observes each non-empty batch once and propagates the original failure`() {
+        TestConfiguration.events.clear()
+        TestConfiguration.scheduleContexts.clear()
+
+        contextRunner.run { context ->
+            val outbox = context.getBean<Outbox>()
+            val events = arrayListOf(IntegrationPayload("created"), IntegrationPayload("shipped"))
+            val failure = IllegalStateException("Insert failed")
+            val repository = context.getBean<OutboxRecordRepository>()
+
+            outbox.scheduleMany(emptyList())
+            outbox.scheduleMany(events)
+            every { repository.createAll(any()) } throws failure
+            val thrown = catchThrowable { outbox.scheduleMany(events) { "order-1" } }
+
+            assertThat(thrown).isSameAs(failure)
+            assertThat(TestConfiguration.events).containsExactly(
+                "user.schedule.before",
+                "user.schedule.after",
+                "user.schedule.before",
+                "user.schedule.after",
+            )
+            val observations = TestConfiguration.scheduleContexts
+            assertThat(observations).hasSize(2).allSatisfy {
+                assertThat(it.payloadType).isEqualTo("ArrayList")
+                assertThat(it.recordKey).isEqualTo("batch")
+                assertThat(it.channel).isEqualTo("default")
+            }
+            assertThat(observations.first().error).isNull()
+            assertThat(observations.last().error).isSameAs(failure)
         }
     }
 

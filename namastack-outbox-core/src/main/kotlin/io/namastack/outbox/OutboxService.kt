@@ -487,7 +487,9 @@ class OutboxService(
                         val key = keySelector.apply(payload) ?: Uuid.generateV7().toString()
                         buildRecords(payload, key, emptyMap())
                     }
-                outboxRecordRepository.createAll(records)
+                if (records.isNotEmpty()) {
+                    outboxRecordRepository.createAll(records)
+                }
             },
         )
     }
