@@ -115,6 +115,7 @@ class MongoOutboxAutoConfiguration {
      * @param entityMapper Mapper for converting between domain objects and MongoDB documents
      * @param clock Clock for time-based operations
      * @param collectionNameResolver Resolver for the outbox collection name
+     * @param beanFactory Bean factory for retrieving the outbox MongoDB transaction template
      * @param outboxProperties Configuration properties for scheduling batch size
      * @return MongoDB outbox record repository implementation
      */
@@ -125,6 +126,7 @@ class MongoOutboxAutoConfiguration {
         entityMapper: MongoOutboxRecordEntityMapper,
         clock: Clock,
         collectionNameResolver: MongoCollectionNameResolver,
+        beanFactory: BeanFactory,
         outboxProperties: OutboxProperties,
     ): MongoOutboxRecordRepository =
         MongoOutboxRecordRepository(
@@ -132,6 +134,7 @@ class MongoOutboxAutoConfiguration {
             entityMapper = entityMapper,
             clock = clock,
             collectionNameResolver = collectionNameResolver,
+            transactionTemplate = beanFactory.getBean<TransactionTemplate>("outboxMongoTransactionTemplate"),
             scheduling = outboxProperties.scheduling,
         )
 

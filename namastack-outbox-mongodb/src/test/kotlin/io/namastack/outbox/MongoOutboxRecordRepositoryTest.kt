@@ -15,11 +15,13 @@ import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
 import org.springframework.dao.DataIntegrityViolationException
+import org.springframework.data.mongodb.MongoTransactionManager
 import org.springframework.data.mongodb.core.MongoTemplate
 import org.springframework.data.mongodb.core.dropCollection
 import org.springframework.data.mongodb.core.query.Criteria
 import org.springframework.data.mongodb.core.query.Query
 import org.springframework.data.mongodb.core.query.Update
+import org.springframework.transaction.support.TransactionTemplate
 import org.testcontainers.junit.jupiter.Testcontainers
 import org.testcontainers.mongodb.MongoDBContainer
 import tools.jackson.databind.json.JsonMapper
@@ -62,6 +64,7 @@ class MongoOutboxRecordRepositoryTest {
                 entityMapper,
                 clock,
                 MongoCollectionNameResolver(MongoOutboxConfigurationProperties()),
+                TransactionTemplate(MongoTransactionManager(mongoTemplate.mongoDatabaseFactory)),
             )
         mongoTemplate.dropCollection<MongoOutboxRecordEntity>()
     }
