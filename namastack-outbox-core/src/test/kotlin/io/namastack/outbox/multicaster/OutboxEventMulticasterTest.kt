@@ -1,5 +1,6 @@
 package io.namastack.outbox.multicaster
 
+import io.mockk.Called
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
@@ -66,7 +67,7 @@ class OutboxEventMulticasterTest {
             verify(exactly = 1) {
                 delegateEventMulticaster.multicastEvent(event, any())
             }
-            verify(exactly = 0) { outbox.schedule(any(), any(), any()) }
+            verify { outbox wasNot Called }
         }
 
         @Test
@@ -78,7 +79,7 @@ class OutboxEventMulticasterTest {
             verify(exactly = 1) {
                 delegateEventMulticaster.multicastEvent(event, any())
             }
-            verify(exactly = 0) { outbox.schedule(any(), any(), any()) }
+            verify { outbox wasNot Called }
         }
     }
 
@@ -134,7 +135,7 @@ class OutboxEventMulticasterTest {
 
             eventMulticaster.multicastEvent(event)
 
-            verify(exactly = 0) { outbox.schedule(any(), any(), any()) }
+            verify { outbox wasNot Called }
             verify(exactly = 1) { delegateEventMulticaster.multicastEvent(event, any()) }
         }
 
@@ -149,7 +150,7 @@ class OutboxEventMulticasterTest {
             }.isInstanceOf(IllegalStateException::class.java)
                 .hasMessage("OutboxEvent requires an active transaction")
 
-            verify(exactly = 0) { outbox.schedule(any(), any(), any()) }
+            verify { outbox wasNot Called }
             verify(exactly = 0) { delegateEventMulticaster.multicastEvent(any(), any()) }
         }
 
@@ -186,7 +187,7 @@ class OutboxEventMulticasterTest {
                 .hasMessage("No Outbox bean available to schedule @OutboxEvent")
 
             verify(exactly = 0) { delegateEventMulticaster.multicastEvent(any(), any()) }
-            verify(exactly = 0) { outbox.schedule(any(), any(), any()) }
+            verify { outbox wasNot Called }
         }
 
         @Test
@@ -271,7 +272,7 @@ class OutboxEventMulticasterTest {
             eventMulticaster.multicastEvent(event)
 
             val keySlot = slot<String>()
-            verify(exactly = 1) { outbox.schedule(any(), capture(keySlot), any()) }
+            verify(exactly = 1) { outbox.schedule(any(), capture(keySlot), additionalContext = any()) }
 
             // Verify the UUIDv7 version and IETF variant.
             assertThat(keySlot.captured)
@@ -284,14 +285,14 @@ class OutboxEventMulticasterTest {
             val event2 = PayloadApplicationEvent(this, EmptyKeyEvent(id = "agg-2"))
             val keys = mutableListOf<String>()
 
-            every { outbox.schedule(any(), any(), any()) } answers {
+            every { outbox.schedule(any(), any(), additionalContext = any()) } answers {
                 keys.add(secondArg())
             }
 
             eventMulticaster.multicastEvent(event1)
             eventMulticaster.multicastEvent(event2)
 
-            verify(exactly = 2) { outbox.schedule(any(), any(), any()) }
+            verify(exactly = 2) { outbox.schedule(any(), any(), additionalContext = any()) }
             assertThat(keys).hasSize(2)
             assertThat(keys[0]).isNotEqualTo(keys[1])
         }

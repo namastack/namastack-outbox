@@ -6,7 +6,7 @@ package io.namastack.outbox.query
  * Every implementation must return the same rows in the same order: a dialect may change the execution
  * plan and the row-limit syntax, but not the result. Records of one key are ordered by `(created_at, id)`,
  * strict key selection treats every earlier incomplete record of a key as a barrier, and bulk reads keep
- * records with a future retry time so the worker can evaluate them. The order between keys in a bulk read
+ * delayed first attempts and future retries so the worker can evaluate them. The order between keys in a bulk read
  * is not significant.
  *
  * The statements rely on the invariant that `completed_at` is `NULL` exactly for `NEW` and `FAILED` records.
@@ -36,13 +36,13 @@ internal interface JdbcOutboxRecordQueries {
     /** Selects at most `limit` records of a status completed before a cutoff, oldest completion first. */
     val findByStatusAndCompletedBefore: String
 
-    /** Selects at most `limit` records of a status whose next retry time is before a cutoff, oldest first. */
+    /** Selects at most `limit` records of a status with `next_retry_at` before a cutoff, oldest first. */
     val findByStatusAndNextRetryBefore: String
 
     /** Selects at most `limit` ids of a status completed before a cutoff, oldest completion first. */
     val findIdsByStatusAndCompletedBefore: String
 
-    /** Selects at most `limit` ids of a status whose next retry time is before a cutoff, oldest first. */
+    /** Selects at most `limit` ids of a status with `next_retry_at` before a cutoff, oldest first. */
     val findIdsByStatusAndNextRetryBefore: String
 
     /**
@@ -75,12 +75,15 @@ internal interface JdbcOutboxRecordQueries {
      */
     val oldestCreatedAtByPartitionsStatus: String
 
-    /** Selects the earliest next retry time of due records that are the first incomplete record of their key; at most `limit` rows. */
+    /**
+     * Selects the earliest `next_retry_at` among due records that are the first incomplete record
+     * of their key, up to `limit` rows.
+     */
     val oldestDueStrict: String
 
     /**
-     * Selects the earliest next retry time of due incomplete records; at most `limit` rows. A dialect may instead
-     * select one aggregate row, `NULL` if none match.
+     * Selects the earliest `next_retry_at` among due incomplete records, up to `limit` rows.
+     * A dialect may instead select one aggregate row, `NULL` if none match.
      */
     val oldestDueNonStrict: String
 

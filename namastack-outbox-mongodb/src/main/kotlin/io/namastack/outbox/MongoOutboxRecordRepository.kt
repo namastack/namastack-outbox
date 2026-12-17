@@ -156,7 +156,8 @@ internal open class MongoOutboxRecordRepository(
     }
 
     /**
-     * Finds all incomplete records for a specific record key ordered by creation time.
+     * Finds all `NEW` records of a key, including delayed first attempts and future retries.
+     * Records are ordered by creation time and then by ID.
      *
      * @param recordKey the record key to filter by
      * @return list of incomplete records for the given key
@@ -180,8 +181,8 @@ internal open class MongoOutboxRecordRepository(
      * Loads NEW records for selected storage keys using bulk reads.
      *
      * The configured collection name is resolved before reading. Payload and context decoding
-     * is deferred until a worker accesses a record. Future retries remain in each page, and one
-     * loading predicate serves strict and non-strict processing. Missing keys receive empty pages.
+     * is deferred until a worker accesses a record. Pages include delayed first attempts and
+     * future retries in both ordering modes. Missing keys receive empty pages.
      *
      * Records are loaded in one bulk read and grouped by their exact record key.
      *
@@ -285,7 +286,7 @@ internal open class MongoOutboxRecordRepository(
     /**
      * Counts outbox records across the specified partitions by status in a single query.
      *
-     * Includes records awaiting a future retry. Returns zero without querying the data store
+     * Includes records waiting for a first attempt or retry. Returns zero without querying the data store
      * when [partitions] is empty.
      *
      * @param partitions The partition numbers to count
@@ -327,7 +328,7 @@ internal open class MongoOutboxRecordRepository(
     }
 
     /**
-     * Finds the earliest next retry time of due `NEW` records across the specified partitions.
+     * Finds the earliest `nextRetryAt` among records due for a first attempt or retry in the given partitions.
      *
      * With [ignoreRecordKeysWithPreviousFailure], only the oldest incomplete record of each key is
      * considered, as in [buildStrictFifoAggregation].
@@ -490,12 +491,12 @@ internal open class MongoOutboxRecordRepository(
      * 1. Match all incomplete records (completedAt is null) in the given partitions
      * 2. Sort by recordKey, createdAt and _id to prepare for grouping with deterministic ties
      * 3. Group by recordKey, capturing the oldest record as the "blocker"
-     * 4. Filter to only keys where the oldest record matches the target status and retry time
+     * 4. Keep keys whose oldest record has the target status and is due
      * 5. Order by oldest record's creation time and limit results
      *
      * @param partitions the set of partition numbers to query
      * @param status the record status to match
-     * @param now the current timestamp for retry comparison
+     * @param now inclusive upper bound for the first attempt or retry time
      * @param batchSize the maximum number of record keys to return
      * @return the aggregation pipeline
      */
@@ -527,7 +528,7 @@ internal open class MongoOutboxRecordRepository(
      *
      * @param partitions the set of partition numbers to query
      * @param status the record status to match
-     * @param now the current timestamp for retry comparison
+     * @param now inclusive upper bound for the first attempt or retry time
      * @param batchSize the maximum number of record keys to return
      * @return the aggregation pipeline
      */

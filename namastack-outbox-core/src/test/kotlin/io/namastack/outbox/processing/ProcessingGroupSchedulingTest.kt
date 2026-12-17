@@ -174,6 +174,25 @@ class ProcessingGroupSchedulingTest {
     }
 
     @Test
+    fun `delayed scheduling merges caller context before handler selection and preserves group keys`() {
+        val notBefore = clock.instant().plusSeconds(60)
+        val context = mapOf("source" to "caller", "traceId" to "trace-1")
+
+        service(OutboxProcessingGroupSettings(enabled = true)).schedule("event", "order:42", context, notBefore)
+
+        assertThat(selectionMetadata.single().context).isEqualTo(context)
+        assertThat(scheduleInvocations.map { it.recordKey }).containsExactly("order:42")
+        assertThat(records).hasSize(4)
+        assertThat(records.map { it.key })
+            .containsOnly("order:42", "~ns.pg1~billing:order:42", "~ns.pg1~notifications:order:42")
+        records.forEach { record ->
+            assertThat(record.businessKey).isEqualTo("order:42")
+            assertThat(record.context).isEqualTo(context)
+            assertThat(record.nextRetryAt).isEqualTo(notBefore)
+        }
+    }
+
+    @Test
     fun `auto-generated keys remain shared across all deliveries of an event`() {
         val service = service(OutboxProcessingGroupSettings(enabled = true))
 

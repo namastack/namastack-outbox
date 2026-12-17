@@ -16,6 +16,7 @@ import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.EnumSource
 import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.time.Clock
+import java.time.Instant
 
 class OutboxServiceTransactionTest {
     private val contextCollector = mockk<OutboxContextCollector>(relaxed = true)
@@ -105,6 +106,8 @@ class OutboxServiceTransactionTest {
         KEY,
         CONTEXT,
         KEY_AND_CONTEXT,
+        KEY_AND_NOT_BEFORE,
+        KEY_CONTEXT_AND_NOT_BEFORE,
         BATCH,
         BATCH_WITH_SELECTOR,
         ;
@@ -115,6 +118,8 @@ class OutboxServiceTransactionTest {
                 KEY -> outbox.schedule("payload", "key")
                 CONTEXT -> outbox.schedule("payload", mapOf("tenant" to "north"))
                 KEY_AND_CONTEXT -> outbox.schedule("payload", "key", mapOf("tenant" to "north"))
+                KEY_AND_NOT_BEFORE -> outbox.schedule("payload", "key", Instant.MAX)
+                KEY_CONTEXT_AND_NOT_BEFORE -> outbox.schedule("payload", "key", mapOf("tenant" to "north"), Instant.MAX)
                 BATCH -> outbox.scheduleMany(listOf("payload"))
                 BATCH_WITH_SELECTOR -> outbox.scheduleMany(listOf("payload")) { error("Unexpected key selection") }
             }

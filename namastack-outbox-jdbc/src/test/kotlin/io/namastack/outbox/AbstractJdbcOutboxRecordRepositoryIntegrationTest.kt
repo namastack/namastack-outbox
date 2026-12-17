@@ -1,5 +1,7 @@
 package io.namastack.outbox
 
+import io.mockk.every
+import io.mockk.mockk
 import io.namastack.outbox.OutboxRecordStatus.COMPLETED
 import io.namastack.outbox.OutboxRecordStatus.FAILED
 import io.namastack.outbox.OutboxRecordStatus.NEW
@@ -7,6 +9,9 @@ import io.namastack.outbox.completion.OutboxCompletion
 import io.namastack.outbox.config.JdbcDatabaseType
 import io.namastack.outbox.config.JdbcOutboxAutoConfiguration
 import io.namastack.outbox.config.JdbcOutboxSchemaAutoConfiguration
+import io.namastack.outbox.context.OutboxContextCollector
+import io.namastack.outbox.handler.method.handler.TypedHandlerMethod
+import io.namastack.outbox.handler.registry.OutboxHandlerRegistry
 import io.namastack.outbox.query.JdbcOutboxRecordQueriesFactory
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
@@ -78,6 +83,30 @@ abstract class AbstractJdbcOutboxRecordRepositoryIntegrationTest {
         JdbcOutboxPersistenceFactory
             .create(source, transactions.transactionManager!!, serializer, clock)
             .recordRepository
+
+    @Test
+    fun `a delayed first attempt blocks an immediate successor only in strict mode`() {
+        val handler = mockk<TypedHandlerMethod> { every { id } returns "handler" }
+        val registry = mockk<OutboxHandlerRegistry>(relaxed = true)
+        every { registry.getHandlersForPayloadType(String::class) } returns listOf(handler)
+        val schedulingClock = mockk<Clock>()
+        every { schedulingClock.instant() } returnsMany listOf(now.minusSeconds(1), now)
+        val outbox = OutboxService(OutboxContextCollector(emptyList()), registry, repository, schedulingClock)
+
+        outbox.schedule("delayed", "key", now.plusNanos(1))
+        outbox.schedule("immediate", "key")
+
+        val records = repository.findIncompleteRecordsByRecordKey("key")
+        val partitions = setOf(records.first().partition)
+        assertThat(records.map { it.payload }).containsExactly("delayed", "immediate")
+        assertThat(records.first().createdAt).isEqualTo(now.minusSeconds(1))
+        assertThat(records.first().nextRetryAt).isEqualTo(now.plusSeconds(1))
+        assertThat(repository.findRecordKeysInPartitions(partitions, 10, true)).isEmpty()
+        assertThat(repository.findRecordKeysInPartitions(partitions, 10, false)).containsExactly("key")
+
+        val atDueTime = createRepository(source, transactions, serializer, Clock.fixed(now.plusSeconds(1), UTC))
+        assertThat(atDueTime.findRecordKeysInPartitions(partitions, 10, true)).containsExactly("key")
+    }
 
     @Test
     fun `createAll persists records across JDBC batches`() {

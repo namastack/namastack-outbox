@@ -25,7 +25,7 @@ import java.util.concurrent.atomic.AtomicReference
  *
  * @param recordProcessorChainInvoker Invoker for the instrumented record processor chain
  * @param settings Effective processing settings
- * @param clock Clock for retry readiness and cooldown calculations
+ * @param clock Clock for processing eligibility and cooldown calculations
  *
  * @author Aleksander Zamojski
  * @since 2.0.0
@@ -97,7 +97,7 @@ internal class OutboxRecordKeyProcessor(
 
     private fun processRecord(record: OutboxRecord<*>): Boolean {
         if (!record.canBeRetried(clock)) {
-            log.trace("Skipping record {} - not ready for retry", record.id)
+            log.trace("Skipping record {} - not eligible for processing", record.id)
             return continueOnFailure()
         }
 

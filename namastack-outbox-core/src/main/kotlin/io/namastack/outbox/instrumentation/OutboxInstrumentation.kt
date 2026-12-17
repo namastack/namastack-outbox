@@ -11,7 +11,8 @@ package io.namastack.outbox.instrumentation
  */
 interface OutboxInstrumentation {
     /**
-     * Instruments one scheduling operation.
+     * Instruments one scheduling operation. For delayed delivery, the operation ends after
+     * scheduling and excludes the wait until `notBefore`.
      *
      * @param invocation Description of the scheduling operation.
      * @param action Scheduling action to invoke exactly once.
@@ -22,7 +23,8 @@ interface OutboxInstrumentation {
     ) = action()
 
     /**
-     * Instruments one attempt to process a fully materialized record.
+     * Instruments one attempt to process a fully materialized record once it is due.
+     * A delayed first attempt and any subsequent retries each have their own invocation.
      *
      * Implementations must return the exact outcome returned by [action]. If [action] throws,
      * implementations must propagate that same exception unchanged.

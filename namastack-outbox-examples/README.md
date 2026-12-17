@@ -13,6 +13,10 @@ This directory contains various example projects demonstrating different feature
 
 - **[namastack-outbox-example-annotation](namastack-outbox-example-annotation)** - Annotation-based handler registration using `@OutboxHandler`
 
+### ⏱️ Scheduling & Ordering
+
+- **[namastack-outbox-example-delayed-processing](namastack-outbox-example-delayed-processing)** - Schedule preview deletion with `notBefore` and see how per-key ordering affects later notifications.
+
 ### 🔄 Resilience & Error Handling
 
 - **[namastack-outbox-example-retry](namastack-outbox-example-retry)** - Retry policies and automatic retry behavior

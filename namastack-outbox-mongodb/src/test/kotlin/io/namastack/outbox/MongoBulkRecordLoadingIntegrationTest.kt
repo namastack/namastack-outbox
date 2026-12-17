@@ -134,6 +134,41 @@ class MongoBulkRecordLoadingIntegrationTest {
     }
 
     @Test
+    fun `a delayed first attempt blocks an immediate successor only in strict mode`() {
+        mongoTemplate.createCollection(collectionName)
+        val schedulingClock = mockk<Clock>()
+        every { schedulingClock.instant() } returnsMany listOf(now.minusSeconds(1), now)
+        val outbox = outbox(repository, schedulingClock)
+        transactions.executeWithoutResult {
+            outbox.schedule("delayed", "key", now.plusNanos(1))
+            outbox.schedule("immediate", "key")
+        }
+
+        val records = repository.findIncompleteRecordsByRecordKey("key")
+        val partitions = setOf(records.first().partition)
+        assertThat(records.map { it.payload }).containsExactly("delayed", "immediate")
+        assertThat(records.first().createdAt).isEqualTo(now.minusSeconds(1))
+        assertThat(records.first().nextRetryAt).isEqualTo(now.plusSeconds(1))
+        assertThat(repository.findRecordKeysInPartitions(partitions, 10, true)).isEmpty()
+        assertThat(repository.findRecordKeysInPartitions(partitions, 10, false)).containsExactly("key")
+        val atDueTime = repository(clock = Clock.fixed(now.plusSeconds(1), UTC))
+        assertThat(atDueTime.findRecordKeysInPartitions(partitions, 10, true)).containsExactly("key")
+    }
+
+    @Test
+    fun `a rolled back transaction leaves no delayed records`() {
+        mongoTemplate.createCollection(collectionName)
+        val outbox = outbox(repository, clock)
+        transactions.executeWithoutResult { status ->
+            outbox.schedule("delayed", "key", now.plusSeconds(60))
+            assertThat(repository.findPendingRecords()).hasSize(1)
+            status.setRollbackOnly()
+        }
+
+        assertThat(repository.findPendingRecords()).isEmpty()
+    }
+
+    @Test
     fun `scheduleMany rolls back earlier batches when serialization throws a checked exception`() {
         mongoTemplate.createCollection(collectionName)
         val failingSerializer =
@@ -147,11 +182,7 @@ class MongoBulkRecordLoadingIntegrationTest {
         contextRunner(failingSerializer)
             .withBean(TransactionalProducer::class.java)
             .run { context ->
-                val handler = mockk<TypedHandlerMethod>()
-                every { handler.id } returns "handler"
-                val registry = mockk<OutboxHandlerRegistry>(relaxed = true)
-                every { registry.getHandlersForPayloadType(String::class) } returns listOf(handler)
-                val outbox = OutboxService(OutboxContextCollector(emptyList()), registry, context.getBean(), clock)
+                val outbox = outbox(context.getBean(), clock)
 
                 val failure = catchThrowable { context.getBean<TransactionalProducer>().schedule(outbox) }
 
@@ -451,17 +482,29 @@ class MongoBulkRecordLoadingIntegrationTest {
             .withBean(MongoTemplate::class.java, { mongoTemplate })
             .withBean(OutboxPayloadSerializer::class.java, { payloadSerializer })
 
-    private fun repository(prefix: String = "") =
-        MongoOutboxRecordRepository(
-            mongoTemplate = mongoTemplate,
-            entityMapper = MongoOutboxRecordEntityMapper(serializer),
-            transactionTemplate = transactions,
-            clock = clock,
-            collectionNameResolver =
-                MongoCollectionNameResolver(
-                    MongoOutboxConfigurationProperties(collectionPrefix = prefix),
-                ),
-        )
+    private fun outbox(
+        repository: OutboxRecordRepository,
+        clock: Clock,
+    ): Outbox {
+        val handler = mockk<TypedHandlerMethod> { every { id } returns "handler" }
+        val registry = mockk<OutboxHandlerRegistry>(relaxed = true)
+        every { registry.getHandlersForPayloadType(String::class) } returns listOf(handler)
+        return OutboxService(OutboxContextCollector(emptyList()), registry, repository, clock)
+    }
+
+    private fun repository(
+        prefix: String = "",
+        clock: Clock = this.clock,
+    ) = MongoOutboxRecordRepository(
+        mongoTemplate = mongoTemplate,
+        entityMapper = MongoOutboxRecordEntityMapper(serializer),
+        transactionTemplate = transactions,
+        clock = clock,
+        collectionNameResolver =
+            MongoCollectionNameResolver(
+                MongoOutboxConfigurationProperties(collectionPrefix = prefix),
+            ),
+    )
 
     private fun byId(id: String) = Query(Criteria.where("_id").`is`(id))
 

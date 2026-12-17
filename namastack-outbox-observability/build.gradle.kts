@@ -26,6 +26,8 @@ dependencies {
     testImplementation(libs.h2)
     testImplementation(libs.mockk)
     testImplementation(libs.micrometer.registry.prometheus)
+    testImplementation(libs.micrometer.tracing.bridge.otel)
+    testImplementation(libs.opentelemetry.sdk.testing)
     testImplementation(libs.kotlin.reflect)
     testRuntimeOnly(libs.junit.platform.launcher)
 }

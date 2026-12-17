@@ -64,6 +64,7 @@ import kotlin.uuid.Uuid
  * - Each record has independent retry state
  * - All handlers will be invoked (if enabled)
  *
+ * @param contextCollector Collects global context at scheduling time
  * @param handlerRegistry Registry of all discovered handler methods
  * @param outboxRecordRepository Repository for persisting records
  * @param clock Clock for timestamp generation
@@ -90,9 +91,8 @@ class OutboxService(
     /**
      * Schedules a record with an explicit key and additional context for processing.
      *
-     * This is the most flexible scheduling method, allowing full control over key and context metadata.
-     * It discovers all applicable handlers and creates separate outbox records for each handler with
-     * merged context from both global providers and the additional context parameter.
+     * Creates a record for each applicable handler with merged context from global providers
+     * and [additionalContext]. To delay the first attempt, also supply `notBefore`.
      *
      * ## Context Handling
      *
@@ -183,11 +183,50 @@ class OutboxService(
     ) = scheduleInstrumented(payload, key, additionalContext, key)
 
     /**
+     * Schedules one record per applicable handler in the current transaction.
+     *
+     * Merges the caller's context with global context during the scheduling observation.
+     * All handlers share the same creation time and initial [OutboxRecord.nextRetryAt].
+     *
+     * @param payload Domain object to schedule
+     * @param key Business key for ordered processing
+     * @param additionalContext Event-specific values that override matching global context keys
+     * @param notBefore Earliest first attempt, rounded up to a whole second for future times
+     * @throws IllegalStateException if there is no active transaction
+     * @throws IllegalArgumentException if the rounded future time overflows epoch milliseconds
+     * @since 2.1.0
+     */
+    override fun schedule(
+        payload: Any,
+        key: String,
+        additionalContext: Map<String, String>,
+        notBefore: Instant,
+    ) = scheduleInstrumented(payload, key, additionalContext, key, notBefore)
+
+    /**
+     * Schedules a payload with global context for processing at or after [notBefore].
+     *
+     * A time at or before creation gives immediate eligibility after commit. In strict mode
+     * a delayed record blocks later records with the same key and processing group.
+     *
+     * @param payload Domain object to schedule
+     * @param key Business key for ordered processing
+     * @param notBefore Earliest first attempt, rounded up to a whole second for future times
+     * @throws IllegalStateException if there is no active transaction
+     * @throws IllegalArgumentException if the rounded future time overflows epoch milliseconds
+     * @since 2.1.0
+     */
+    override fun schedule(
+        payload: Any,
+        key: String,
+        notBefore: Instant,
+    ) = schedule(payload, key, emptyMap(), notBefore)
+
+    /**
      * Schedules a record with an explicit key for processing.
      *
-     * Records with the same key are processed sequentially by registered handlers,
-     * ensuring strict ordering for related events. The key also determines partition
-     * assignment in distributed environments.
+     * The key determines ordering within a processing group and partition assignment
+     * in distributed environments.
      *
      * ## Context Handling
      *
@@ -204,14 +243,12 @@ class OutboxService(
      * ## Transaction Context
      *
      * This method must be called within an active database transaction (@Transactional).
-     * The record is persisted atomically with business data, ensuring no loss even
-     * if the transaction rolls back.
+     * The business data and outbox records commit or roll back together.
      *
      * ## Key Semantics
      *
-     * Records with the same key are processed sequentially (e.g., "order-123" ensures
-     * all order events are processed in strict order). Use a meaningful key to group
-     * related events for ordered processing.
+     * Use the same key for related events. In strict mode, an earlier delayed record
+     * on that key in the same processing group also delays this record.
      *
      * @param payload Domain object to be processed. Type determines which handlers
      *                are invoked (inheritance and interfaces supported).
@@ -501,12 +538,14 @@ class OutboxService(
      * @param key Business key for the payload.
      * @param additionalContext Event-specific context merged with global context.
      * @param instrumentationKey Logical key exposed to instrumentation.
+     * @param notBefore Optional lower bound for the first processing attempt.
      */
     private fun scheduleInstrumented(
         payload: Any,
         key: String,
         additionalContext: Map<String, String>,
         instrumentationKey: String,
+        notBefore: Instant? = null,
     ) {
         instrumentation.schedule(
             invocation =
@@ -517,7 +556,7 @@ class OutboxService(
                 ),
             action = {
                 requireSchedulingTransaction()
-                buildRecords(payload, key, additionalContext).forEach { outboxRecordRepository.create(it) }
+                buildRecords(payload, key, additionalContext, notBefore).forEach { outboxRecordRepository.create(it) }
             },
         )
     }
@@ -535,16 +574,18 @@ class OutboxService(
      * @param payload Domain object to schedule
      * @param key Business key for the payload
      * @param additionalContext Event-specific context merged with global context
+     * @param notBefore Optional lower bound shared by every handler for this payload
      * @return Records ready for persistence
      */
     private fun buildRecords(
         payload: Any,
         key: String,
         additionalContext: Map<String, String>,
+        notBefore: Instant? = null,
     ): List<OutboxRecord<Any>> {
         val context = contextCollector.collectContext() + additionalContext
         val createdAt = clock.instant()
-        val schedulingClock = Clock.fixed(createdAt, clock.zone)
+        val nextRetryAt = firstAttemptAt(createdAt, notBefore)
         val handlerIds = collectHandlers(payload, key, context, createdAt).map { it.id }.toSet()
 
         return handlerIds.map { handlerId ->
@@ -554,8 +595,30 @@ class OutboxService(
                 .payload(payload)
                 .context(context)
                 .handlerId(handlerId)
-                .build(schedulingClock)
+                .build(createdAt, nextRetryAt)
         }
+    }
+
+    /**
+     * Resolves the initial [OutboxRecord.nextRetryAt] for all handlers of one payload.
+     *
+     * The MySQL and MariaDB schemas store whole seconds. Rounding future times up keeps
+     * those stores from making a record eligible before the requested instant.
+     *
+     * @param createdAt Timestamp captured once for this payload
+     * @param notBefore Optional lower bound for the first attempt
+     * @return [createdAt] for an absent or elapsed bound, otherwise the first whole second at or after [notBefore]
+     * @throws IllegalArgumentException if the rounded future time overflows epoch milliseconds
+     */
+    private fun firstAttemptAt(
+        createdAt: Instant,
+        notBefore: Instant?,
+    ): Instant {
+        if (notBefore == null || notBefore <= createdAt) return createdAt
+
+        val seconds = if (notBefore.nano == 0) notBefore.epochSecond else notBefore.epochSecond + 1
+        require(seconds <= Long.MAX_VALUE / 1000) { "notBefore exceeds the supported timestamp range: $notBefore" }
+        return Instant.ofEpochSecond(seconds)
     }
 
     /**
@@ -629,6 +692,9 @@ class OutboxService(
      * 3. Generic handlers (registered last for fallback semantics)
      *
      * @param payload The domain object to find handlers for
+     * @param key Business key exposed to generic handlers during selection
+     * @param context Merged global and event-specific context
+     * @param createdAt Actual creation time shared by all records for this payload
      * @return List of all applicable handler methods (empty if no handlers found)
      */
     private fun collectHandlers(

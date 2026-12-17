@@ -1,5 +1,6 @@
 package io.namastack.outbox
 
+import java.time.Instant
 import java.util.function.Function
 
 /**
@@ -56,6 +57,16 @@ import java.util.function.Function
  * **Context Merging**: Global context from providers is merged with additional context.
  * If keys conflict, additional context wins (allows overriding global values).
  *
+ * ## Delayed processing
+ *
+ * Call `schedule(payload, key, notBefore)` to delay the first delivery attempt.
+ * The outbox stores the record in the current transaction and captures its context immediately.
+ * The record keeps its creation timestamp and full retry budget.
+ *
+ * With `namastack.outbox.processing.stop-on-first-failure=true` (the default), a delayed record
+ * blocks later records with the same key in the same processing group. When disabled, the worker
+ * can skip the delayed record and process later records that are already due.
+ *
  * ## Processing Guarantees
  *
  * - **Ordering**: Records with the same key are processed sequentially
@@ -71,9 +82,8 @@ interface Outbox {
     /**
      * Schedules a record with an explicit key and additional context for processing.
      *
-     * This is the most flexible scheduling method, allowing full control over key and context metadata.
-     * It discovers all applicable handlers and creates separate outbox records for each handler with
-     * merged context from both global providers and the additional context parameter.
+     * Creates a record for each applicable handler with merged context from global providers
+     * and [additionalContext]. To delay the first attempt, also supply `notBefore`.
      *
      * ## Context Handling
      *
@@ -95,7 +105,7 @@ interface Outbox {
      *
      * Multiple records are created because:
      * - Each handler may have different retry/timeout requirements
-     * - If one handler fails, others still process (decoupling)
+     * - Different processing keys can progress independently when a handler fails
      * - Allows per-handler monitoring and metrics
      *
      * ## Transaction Context
@@ -164,11 +174,43 @@ interface Outbox {
     )
 
     /**
+     * Schedules a payload with event-specific context in the current transaction for processing
+     * at or after [notBefore].
+     *
+     * The outbox merges [additionalContext] with global context before selecting handlers.
+     * Caller values take precedence, including for trace propagation headers.
+     * The same timing and ordering rules apply as for `schedule(payload, key, notBefore)`.
+     * The rounded time must fit the storage backend's timestamp range.
+     *
+     * ```kotlin
+     * outbox.schedule(
+     *     payload = reminder,
+     *     key = orderId,
+     *     additionalContext = mapOf("tenant" to tenantId),
+     *     notBefore = clock.instant().plusSeconds(600),
+     * )
+     * ```
+     *
+     * @param payload Domain object to schedule
+     * @param key Business key for ordered processing
+     * @param additionalContext Event-specific context merged with global context
+     * @param notBefore Earliest first attempt, rounded up to a whole second for future times
+     * @throws IllegalStateException if there is no active transaction
+     * @throws IllegalArgumentException if the rounded future time overflows epoch milliseconds
+     * @since 2.1.0
+     */
+    fun schedule(
+        payload: Any,
+        key: String,
+        additionalContext: Map<String, String>,
+        notBefore: Instant,
+    )
+
+    /**
      * Schedules a record with an explicit key for processing.
      *
-     * Records with the same key are processed sequentially by registered handlers,
-     * ensuring strict ordering for related events. The key also determines partition
-     * assignment in distributed environments.
+     * The key determines ordering within a processing group and partition assignment
+     * in distributed environments.
      *
      * ## Context Handling
      *
@@ -185,14 +227,12 @@ interface Outbox {
      * ## Transaction Context
      *
      * This method must be called within an active database transaction (@Transactional).
-     * The record is persisted atomically with business data, ensuring no loss even
-     * if the transaction rolls back.
+     * The business data and outbox records commit or roll back together.
      *
      * ## Key Semantics
      *
-     * Records with the same key are processed sequentially (e.g., "order-123" ensures
-     * all order events are processed in strict order). Use a meaningful key to group
-     * related events for ordered processing.
+     * Use the same key for related events. In strict mode, an earlier delayed record
+     * on that key in the same processing group also delays this record.
      *
      * @param payload Domain object to be processed. Type determines which handlers
      *                are invoked (inheritance and interfaces supported).
@@ -233,6 +273,36 @@ interface Outbox {
     fun schedule(
         payload: Any,
         key: String,
+    )
+
+    /**
+     * Schedules a payload in the current transaction for processing at or after [notBefore].
+     *
+     * Each applicable handler gets a record with the same creation time, global context and
+     * initial eligibility time. Future times are rounded up to a whole second and must then
+     * fit the storage backend's timestamp range. A time at or before creation has the same
+     * effect as calling `schedule(payload, key)`.
+     *
+     * In strict mode a delayed record blocks later records with the same key and processing group. With
+     * `stop-on-first-failure=false`, processing may skip it until it becomes due.
+     * Polling, earlier records and worker availability can delay delivery further.
+     * After a failed attempt the configured retry policy determines the next attempt time.
+     *
+     * ```kotlin
+     * outbox.schedule(reminder, key = orderId, notBefore = clock.instant().plusSeconds(600))
+     * ```
+     *
+     * @param payload Domain object to schedule
+     * @param key Business key for ordered processing
+     * @param notBefore Earliest time the first processing attempt may begin
+     * @throws IllegalStateException if there is no active transaction
+     * @throws IllegalArgumentException if the rounded future time overflows epoch milliseconds
+     * @since 2.1.0
+     */
+    fun schedule(
+        payload: Any,
+        key: String,
+        notBefore: Instant,
     )
 
     /**

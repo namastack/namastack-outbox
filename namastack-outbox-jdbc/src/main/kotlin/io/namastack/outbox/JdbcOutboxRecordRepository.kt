@@ -153,7 +153,8 @@ internal open class JdbcOutboxRecordRepository(
     }
 
     /**
-     * Finds all incomplete records for a specific record key ordered by creation time.
+     * Finds all `NEW` records of a key, including delayed first attempts and future retries.
+     * Records are ordered by creation time and then by ID.
      */
     override fun findIncompleteRecordsByRecordKey(recordKey: String): List<OutboxRecord<*>> =
         jdbcClient
@@ -168,9 +169,9 @@ internal open class JdbcOutboxRecordRepository(
     /**
      * Loads raw NEW records for selected storage keys from the resolved table.
      *
-     * Payload and context decoding is deferred until a worker accesses an eligible element.
-     * The same predicate is used for strict and non-strict processing; retry eligibility and
-     * failure handling remain the worker's responsibility. Missing keys receive empty pages.
+     * Payload and context decoding is deferred until a worker accesses a record. Pages include
+     * delayed first attempts and future retries so the worker can apply the configured ordering
+     * rules. Missing keys receive empty pages.
      *
      * Records are loaded in one bulk read and grouped by their exact record key.
      *
@@ -278,7 +279,7 @@ internal open class JdbcOutboxRecordRepository(
     /**
      * Counts outbox records across the specified partitions by status in a single query.
      *
-     * Includes records awaiting a future retry. Returns zero without querying the data store
+     * Includes records waiting for a first attempt or retry. Returns zero without querying the data store
      * when [partitions] is empty.
      *
      * @param partitions The partition numbers to count
@@ -317,7 +318,7 @@ internal open class JdbcOutboxRecordRepository(
     }
 
     /**
-     * Finds the earliest next retry time of due `NEW` records across the specified partitions.
+     * Finds the earliest `nextRetryAt` among records due for a first attempt or retry in the given partitions.
      */
     override fun findOldestDueNextRetryAtByPartitions(
         partitions: Set<Int>,

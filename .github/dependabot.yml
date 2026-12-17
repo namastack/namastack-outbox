@@ -12,6 +12,7 @@ updates:
   - package-ecosystem: "gradle"
     directories:
       - "/namastack-outbox-examples/namastack-outbox-example-annotation"
+      - "/namastack-outbox-examples/namastack-outbox-example-delayed-processing"
       - "/namastack-outbox-examples/namastack-outbox-example-fallback"
       - "/namastack-outbox-examples/namastack-outbox-example-flyway-jdbc"
       - "/namastack-outbox-examples/namastack-outbox-example-h2"

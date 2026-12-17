@@ -19,6 +19,7 @@ import org.springframework.jdbc.datasource.embedded.EmbeddedDatabaseType
 import org.springframework.transaction.support.TransactionTemplate
 import tools.jackson.databind.json.JsonMapper
 import java.time.Clock
+import java.time.Instant
 
 class JdbcOutboxSchedulingTransactionTest {
     private lateinit var database: EmbeddedDatabase
@@ -93,7 +94,8 @@ class JdbcOutboxSchedulingTransactionTest {
         transactionTemplate.executeWithoutResult { status ->
             insertOrder()
             outbox.schedule("created", "order-1")
-            assertThat(count("outbox_record")).isEqualTo(2)
+            outbox.schedule("reminder", "order-1", Instant.now().plusSeconds(3600))
+            assertThat(count("outbox_record")).isEqualTo(4)
             status.setRollbackOnly()
         }
 
