@@ -1,7 +1,7 @@
 [versions]
 kotlin = "2.5.0"
 namastackOutbox = "2.1.0-SNAPSHOT"
-springBoot = "4.2.0"
+springBoot = "4.2.1"
 dependencyManagement = "1.1.7"
 testcontainers = "2.0.5"
 
