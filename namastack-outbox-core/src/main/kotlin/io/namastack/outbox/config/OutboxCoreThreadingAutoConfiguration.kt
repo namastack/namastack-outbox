@@ -23,10 +23,12 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler
 class OutboxCoreThreadingAutoConfiguration {
     private companion object {
         /**
-         * Below the phase of every outbox lifecycle bean: the executor runs before they start and
-         * until they have stopped. A starting coordinator may wait for a run that needs the executor.
+         * Below the phase of every outbox lifecycle bean: the executor and the polling scheduler run
+         * before they start and until they have stopped. A starting coordinator may wait for a run
+         * that needs the executor, and a closing context must cancel the active run before the
+         * polling scheduler waits for it.
          */
-        const val EXECUTOR_PHASE = -1
+        const val THREAD_POOL_PHASE = -1
     }
 
     @Bean("outboxTaskExecutor", autowireCandidate = false)
@@ -41,7 +43,7 @@ class OutboxCoreThreadingAutoConfiguration {
             .maxPoolSize(properties.toRuntimeSettings().processing.executorMaxPoolSize)
             .threadNamePrefix("outbox-proc-")
             .build()
-            .also { it.phase = EXECUTOR_PHASE }
+            .also { it.phase = THREAD_POOL_PHASE }
 
     @Bean("outboxTaskExecutor", autowireCandidate = false)
     @ConditionalOnMissingBean(name = ["outboxTaskExecutor"])
@@ -63,6 +65,7 @@ class OutboxCoreThreadingAutoConfiguration {
             .poolSize(1)
             .threadNamePrefix("outbox-scheduler-")
             .build()
+            .also { it.phase = THREAD_POOL_PHASE }
 
     @Bean("outboxDefaultScheduler", autowireCandidate = false)
     @ConditionalOnMissingBean(name = ["outboxDefaultScheduler"])

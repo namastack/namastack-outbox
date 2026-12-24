@@ -324,6 +324,61 @@ class OutboxCoreAutoConfigurationTest {
                     assertThat(context.getBean<OutboxProcessingScheduler>().phase).isEqualTo(3)
                 }
         }
+
+        @ParameterizedTest
+        @ValueSource(booleans = [false, true])
+        @EnabledForJreRange(min = JRE.JAVA_21)
+        fun `context close stops processing before the polling scheduler waits for its task`(virtualThreads: Boolean) {
+            contextRunner
+                .withUserConfiguration(MinimalTestConfig::class.java)
+                .withPropertyValues("spring.threads.virtual.enabled=$virtualThreads")
+                .run { context ->
+                    val scheduler = context.getBean("outboxDefaultScheduler") as TaskScheduler
+                    val processingScheduler = context.getBean<OutboxProcessingScheduler>()
+                    val started = CountDownLatch(1)
+                    val finished = CountDownLatch(1)
+                    var stoppedWhileTaskRan = false
+
+                    scheduler.schedule(
+                        {
+                            started.countDown()
+                            val deadline = System.nanoTime() + Duration.ofSeconds(2).toNanos()
+                            while (processingScheduler.isRunning && System.nanoTime() < deadline) {
+                                Thread.sleep(10)
+                            }
+                            stoppedWhileTaskRan = !processingScheduler.isRunning
+                            finished.countDown()
+                        },
+                        Instant.now(),
+                    )
+                    assertThat(started.await(2, TimeUnit.SECONDS)).isTrue()
+
+                    context.sourceApplicationContext.close()
+
+                    assertThat(finished.await(5, TimeUnit.SECONDS)).isTrue()
+                    assertThat(stoppedWhileTaskRan).isTrue()
+                }
+        }
+
+        @ParameterizedTest
+        @ValueSource(booleans = [false, true])
+        @EnabledForJreRange(min = JRE.JAVA_21)
+        fun `polling scheduler accepts work again after pause and restart`(virtualThreads: Boolean) {
+            contextRunner
+                .withUserConfiguration(MinimalTestConfig::class.java)
+                .withPropertyValues("spring.threads.virtual.enabled=$virtualThreads")
+                .run { context ->
+                    context.sourceApplicationContext.pause()
+                    context.sourceApplicationContext.restart()
+
+                    val ran = CountDownLatch(1)
+                    val scheduler = context.getBean("outboxDefaultScheduler") as TaskScheduler
+                    scheduler.schedule({ ran.countDown() }, Instant.now())
+
+                    assertThat(ran.await(2, TimeUnit.SECONDS)).isTrue()
+                    assertThat(context.getBean<OutboxProcessingScheduler>().isRunning).isTrue()
+                }
+        }
     }
 
     @Nested
