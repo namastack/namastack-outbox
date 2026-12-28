@@ -85,7 +85,7 @@ class ContinuousKeyDispatcherTest {
 
     private var triggerDelay: Duration = Duration.ofMinutes(1)
     private var queryFailure: (Int) -> Exception? = { null }
-    private var pageLoadFailure: (Int) -> Exception? = { null }
+    private var onPageLoad: (Int) -> Unit = {}
     private var processingDelay: (OutboxRecord<*>) -> Long = { 0 }
 
     @BeforeEach
@@ -113,7 +113,7 @@ class ContinuousKeyDispatcherTest {
 
         val pageLoads = AtomicInteger()
         every { repository.findIncompleteRecordPages(any()) } answers {
-            pageLoadFailure(pageLoads.incrementAndGet())?.let { throw it }
+            onPageLoad(pageLoads.incrementAndGet())
             synchronized(pending) {
                 firstArg<Set<String>>().associateWith { key ->
                     LazyOutboxRecordPage(pending[key].orEmpty().toList()) { it }
@@ -423,6 +423,63 @@ class ContinuousKeyDispatcherTest {
     @DisplayName("Stopping")
     inner class Stopping {
         @Test
+        fun `shutdown during page loading submits no tasks`() {
+            add("A", "a1")
+            var cancelled = false
+            onPageLoad = { cancelled = true }
+            var submissions = 0
+            val executor =
+                TaskExecutor { task ->
+                    submissions++
+                    task.run()
+                }
+
+            dispatcher(executor = executor).dispatch(setOf(1)) { cancelled }
+
+            assertThat(queries).containsExactly(listOf("A"))
+            assertThat(submissions).isZero()
+            assertThat(processed).isEmpty()
+        }
+
+        @Test
+        fun `shutdown during submission lets the task exit and prevents the next submission`() {
+            add("A", "a1")
+            add("B", "b1")
+            var cancelled = false
+            var submissions = 0
+            val executor =
+                TaskExecutor { task ->
+                    submissions++
+                    cancelled = true
+                    task.run()
+                }
+
+            dispatcher(executor = executor).dispatch(setOf(1)) { cancelled }
+
+            assertThat(submissions).isOne()
+            assertThat(processed).isEmpty()
+        }
+
+        @Test
+        fun `a rebalance drains accepted keys including the rest of the active page`() {
+            add("A", "a1", "a2")
+            add("B", "b1")
+            var rebalanceDue = false
+            afterProcessing["a1"] = { rebalanceDue = true }
+            val dispatcher =
+                dispatcher(
+                    batchSize = 2,
+                    executor = TaskExecutor { it.run() },
+                    isRebalanceDue = { rebalanceDue },
+                )
+
+            dispatcher.dispatch(setOf(1)) { false }
+
+            assertThat(queries).hasSize(1)
+            assertThat(processed).containsExactly("a1", "a2", "b1")
+        }
+
+        @Test
         fun `stops after a failed key query and reports it as nothing found`() {
             triggerDelay = Duration.ofMillis(20)
             add("A", "a1")
@@ -444,7 +501,7 @@ class ContinuousKeyDispatcherTest {
             triggerDelay = Duration.ofMillis(20)
             add("A", "a1")
             val slow = block("a1")
-            pageLoadFailure = { if (it == 2) IllegalStateException("load failed") else null }
+            onPageLoad = { if (it == 2) throw IllegalStateException("load failed") }
 
             val run = startDispatch(dispatcher(batchSize = 2))
             awaitStarted("a1")
@@ -549,12 +606,12 @@ class ContinuousKeyDispatcherTest {
         }
 
         /** Starts a full batch of A and B, both blocked, so the dispatcher waits for a free slot. */
-        private fun startFullBatchWaitingForAFreeSlot(shouldStop: () -> Boolean): Pair<Future<*>, CountDownLatch> {
+        private fun startFullBatchWaitingForAFreeSlot(isCancelled: () -> Boolean): Pair<Future<*>, CountDownLatch> {
             add("A", "a1")
             add("B", "b1")
             val slow = block("a1")
             block("b1")
-            val run = startDispatch(dispatcher(batchSize = 2), shouldStop)
+            val run = startDispatch(dispatcher(batchSize = 2), isCancelled)
             awaitStarted("a1", "b1")
             return run to slow
         }
@@ -620,6 +677,7 @@ class ContinuousKeyDispatcherTest {
         strict: Boolean = true,
         executor: TaskExecutor = TaskExecutor { workers.execute(it) },
         trigger: OutboxPollingTrigger = this.trigger,
+        isRebalanceDue: () -> Boolean = { false },
     ): ContinuousKeyDispatcher {
         this.batchSize = batchSize
         val settings =
@@ -634,17 +692,18 @@ class ContinuousKeyDispatcherTest {
             settings = settings,
             trigger = trigger,
             clock = clock,
+            isRebalanceDue = isRebalanceDue,
         )
     }
 
     private fun startDispatch(
         dispatcher: ContinuousKeyDispatcher,
-        shouldStop: () -> Boolean = { false },
+        isCancelled: () -> Boolean = { false },
     ): Future<*> =
         dispatchingExecutor.submit {
             dispatchingThread.set(Thread.currentThread())
             try {
-                dispatcher.dispatch(setOf(1), shouldStop)
+                dispatcher.dispatch(setOf(1), isCancelled)
             } finally {
                 interruptedAfterDispatch.set(Thread.interrupted())
             }

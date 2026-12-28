@@ -29,6 +29,7 @@ internal object OutboxKeyDispatcherFactory {
      * @param recordProcessorChainInvoker Invoker for the instrumented record processor chain
      * @param taskExecutor Executor for parallel key processing
      * @param clock Clock for time calculations
+     * @param isRebalanceDue Reports when continuous dispatch should yield to a rebalance
      * @return The configured key dispatcher
      */
     fun create(
@@ -38,6 +39,7 @@ internal object OutboxKeyDispatcherFactory {
         recordProcessorChainInvoker: OutboxRecordProcessorChainInvoker,
         taskExecutor: TaskExecutor,
         clock: Clock,
+        isRebalanceDue: () -> Boolean,
     ): OutboxKeyDispatcher {
         val keyProcessor = OutboxRecordKeyProcessor(recordProcessorChainInvoker, settings.processing, clock)
         val asyncTaskExecutor = taskExecutor as? AsyncTaskExecutor ?: TaskExecutorAdapter(taskExecutor)
@@ -60,6 +62,7 @@ internal object OutboxKeyDispatcherFactory {
                     settings = settings,
                     trigger = trigger,
                     clock = clock,
+                    isRebalanceDue = isRebalanceDue,
                 )
             }
         }

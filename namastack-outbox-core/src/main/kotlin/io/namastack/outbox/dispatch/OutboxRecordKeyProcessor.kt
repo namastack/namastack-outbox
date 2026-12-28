@@ -50,12 +50,14 @@ internal class OutboxRecordKeyProcessor(
      *
      * @param recordKey Storage key of the records
      * @param page Incomplete records of the key in processing order
+     * @param isCancelled Shutdown signal for this run. Skipping unstarted records is a normal exit.
      * @return `true` when the key was processed without an unexpected exception, `false` when
      *         processing ended with an exception (including compatibility failures)
      */
     fun process(
         recordKey: String,
         page: OutboxRecordPage,
+        isCancelled: () -> Boolean,
     ): Boolean {
         try {
             if (page.isEmpty()) return true
@@ -63,7 +65,8 @@ internal class OutboxRecordKeyProcessor(
             log.trace("Processing {} records for key {}", page.size, recordKey)
 
             for (index in 0 until page.size) {
-                if (!processRecord(page[index])) break
+                if (isCancelled()) break
+                if (!processRecord(page[index], isCancelled)) break
             }
             return true
         } catch (ex: OutboxPayloadTypeNotFoundException) {
@@ -95,12 +98,17 @@ internal class OutboxRecordKeyProcessor(
         return false
     }
 
-    private fun processRecord(record: OutboxRecord<*>): Boolean {
+    private fun processRecord(
+        record: OutboxRecord<*>,
+        isCancelled: () -> Boolean,
+    ): Boolean {
         if (!record.canBeRetried(clock)) {
             log.trace("Skipping record {} - not eligible for processing", record.id)
             return continueOnFailure()
         }
 
+        // Shutdown can arrive during decoding. Once the chain starts, let it persist the outcome.
+        if (isCancelled()) return false
         val outcome = recordProcessorChainInvoker.process(record)
 
         return outcome == OutboxRecordProcessingOutcome.COMPLETED || continueOnFailure()

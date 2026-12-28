@@ -79,6 +79,7 @@ class OutboxProcessingScheduler internal constructor(
                 recordProcessorChainInvoker = recordProcessorChainInvoker,
                 taskExecutor = taskExecutor,
                 clock = clock,
+                isRebalanceDue = partitionCoordinator::isRebalanceDue,
             ),
         settings = settings,
     )
@@ -107,7 +108,7 @@ class OutboxProcessingScheduler internal constructor(
      * Reports whether the processing job is scheduled.
      *
      * @return true from [start] until [stop]; false once [stop] has started, also while a cancelled run
-     * finishes its accepted keys
+     * finishes its active records
      */
     override fun isRunning(): Boolean = lifecycle.isScheduled()
 
@@ -134,12 +135,11 @@ class OutboxProcessingScheduler internal constructor(
     /**
      * Unregisters the outbox processing job and performs graceful shutdown.
      *
-     * Automatically invoked during application shutdown. Cancels future scheduling and,
-     * if a run is active, stops it from dispatching further keys and blocks until the
-     * accepted keys finish, a timeout, or interruption
-     * (up to [OutboxRuntimeSettings.Processing.shutdownTimeout]). A run that outlasts the
-     * wait finishes its accepted keys without dispatching new ones, also after a restart;
-     * no new run starts until it ends.
+     * Cancels future polls and asks the current run to finish only records already in progress,
+     * including retry, fallback and completion writes. Queued tasks exit without starting records.
+     * Waits for the run to end until [OutboxRuntimeSettings.Processing.shutdownTimeout] or interruption.
+     * A run that outlasts the wait stays cancelled across a restart. This scheduler cannot start a
+     * new run until the previous one ends.
      *
      * @throws RuntimeException if cancelling the scheduled job fails
      */
@@ -175,9 +175,7 @@ class OutboxProcessingScheduler internal constructor(
             partitionCoordinator.withStableAssignments { partitions ->
                 if (partitions.isNotEmpty()) {
                     log.debug("Processing {} partitions: {}", partitions.size, partitions.sorted())
-                    keyDispatcher.dispatch(partitions) {
-                        partitionCoordinator.isRebalanceDue() || run.isCancelled
-                    }
+                    keyDispatcher.dispatch(partitions, run::isCancelled)
                 }
             }
         } catch (ex: Exception) {
@@ -203,7 +201,7 @@ class OutboxProcessingScheduler internal constructor(
          * One processing run. Once cancelled, it stays cancelled.
          */
         class Run internal constructor() {
-            /** Whether shutdown asked this run to stop dispatching new keys. */
+            /** Whether shutdown has cancelled this run, even if the scheduler has since restarted. */
             @Volatile
             var isCancelled: Boolean = false
                 private set
@@ -299,11 +297,11 @@ class OutboxProcessingScheduler internal constructor(
             lock.withLock {
                 if (scheduled) {
                     cancelJob.invoke()
+                    activeRun?.cancel()
                     scheduled = false
                     log.trace("Processing job cancelled")
                 }
                 val run = activeRun ?: return@withLock
-                run.cancel()
                 awaitRunFinished(run)
             }
 
@@ -323,7 +321,7 @@ class OutboxProcessingScheduler internal constructor(
 
             if (activeRun === run) {
                 log.warn(
-                    "Shutdown timeout reached after {}ms; the active run finishes its accepted keys without dispatching new ones",
+                    "Shutdown timeout reached after {}ms. The cancelled run may still be finishing active records",
                     shutdownTimeout.toMillis(),
                 )
             } else {

@@ -6,6 +6,7 @@
 - **Discussion:** [How should the scheduler poll again without waiting when records are pending?](https://github.com/orgs/namastack/discussions/537)
 - **Related:** issue #545
 - **Supersedes:** None
+- **Proposed amendment:** [ADR-0008](0008-graceful-shutdown.md) covers shutdown in items 7 and 8.
 
 ## Context
 

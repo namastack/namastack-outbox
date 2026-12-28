@@ -12,6 +12,7 @@ import io.namastack.outbox.instrumentation.OutboxRecordProcessingOutcome
 import io.namastack.outbox.processor.OutboxRecordProcessorChainInvoker
 import io.namastack.outbox.runtime.OutboxRuntimeSettings
 import io.namastack.outbox.trigger.OutboxPollingTrigger
+import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Nested
@@ -19,6 +20,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
 import org.springframework.core.task.SyncTaskExecutor
+import org.springframework.core.task.TaskExecutor
 import org.springframework.core.task.support.TaskExecutorAdapter
 import java.time.Clock
 import java.time.Instant
@@ -55,16 +57,58 @@ class BatchKeyDispatcherTest {
         }
 
         @Test
-        fun `processes the whole batch even when a stop is requested`() {
+        fun `processes every key in the selected batch`() {
             val a = add("A")
             val b = add("B")
             selectKeys("A", "B")
 
-            dispatcher(batchSize = 10).dispatch(setOf(1)) { true }
+            dispatcher(batchSize = 10).dispatch(setOf(1)) { false }
 
             verify(exactly = 1) { invoker.process(a) }
             verify(exactly = 1) { invoker.process(b) }
             verify(exactly = 1) { repository.findRecordKeysInPartitions(any(), any(), any()) }
+        }
+
+        @Test
+        fun `a cancelled run does not query keys or report a poll`() {
+            dispatcher(batchSize = 10).dispatch(setOf(1)) { true }
+
+            verify(exactly = 0) { repository.findRecordKeysInPartitions(any(), any(), any()) }
+            verify(exactly = 0) { trigger.onPollResult(any(), any()) }
+        }
+
+        @Test
+        fun `shutdown during the key query skips page loading but reports the query`() {
+            var cancelled = false
+            every { repository.findRecordKeysInPartitions(any(), any(), any()) } answers {
+                cancelled = true
+                listOf("A")
+            }
+
+            dispatcher(batchSize = 10).dispatch(setOf(1)) { cancelled }
+
+            verify(exactly = 1) { trigger.onPollResult(1, 10) }
+            verify(exactly = 0) { repository.findIncompleteRecordPages(any()) }
+        }
+
+        @Test
+        fun `shutdown during submission prevents the rest of the batch from being submitted`() {
+            add("A")
+            add("B")
+            selectKeys("A", "B")
+            var cancelled = false
+            var submissions = 0
+            val executor =
+                TaskExecutor { task ->
+                    submissions++
+                    cancelled = true
+                    task.run()
+                }
+
+            dispatcher(batchSize = 10, executor = executor).dispatch(setOf(1)) { cancelled }
+
+            assertThat(submissions).isOne()
+            verify(exactly = 0) { invoker.process(any()) }
         }
 
         @Test
@@ -134,6 +178,7 @@ class BatchKeyDispatcherTest {
     private fun dispatcher(
         batchSize: Int,
         strict: Boolean = true,
+        executor: TaskExecutor = SyncTaskExecutor(),
     ): BatchKeyDispatcher {
         val settings =
             OutboxRuntimeSettings(
@@ -143,7 +188,7 @@ class BatchKeyDispatcherTest {
         return BatchKeyDispatcher(
             recordRepository = repository,
             keyProcessor = OutboxRecordKeyProcessor(invoker, settings.processing, clock),
-            taskExecutor = TaskExecutorAdapter(SyncTaskExecutor()),
+            taskExecutor = TaskExecutorAdapter(executor),
             settings = settings,
             trigger = trigger,
         )
