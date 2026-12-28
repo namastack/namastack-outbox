@@ -324,6 +324,22 @@ class OutboxCoreAutoConfigurationTest {
                     assertThat(context.getBean<OutboxProcessingScheduler>().phase).isEqualTo(3)
                 }
         }
+
+        @Test
+        fun `preserves the lifecycle phases of a user-provided polling scheduler and executor`() {
+            val scheduler = ThreadPoolTaskScheduler().apply { phase = 42 }
+            val executor = ThreadPoolTaskExecutor().apply { phase = 43 }
+            contextRunner
+                .withUserConfiguration(MinimalTestConfig::class.java)
+                .withBean("outboxDefaultScheduler", ThreadPoolTaskScheduler::class.java, { scheduler })
+                .withBean("outboxTaskExecutor", ThreadPoolTaskExecutor::class.java, { executor })
+                .run { context ->
+                    assertThat(context.getBean("outboxDefaultScheduler")).isSameAs(scheduler)
+                    assertThat(context.getBean("outboxTaskExecutor")).isSameAs(executor)
+                    assertThat(scheduler.phase).isEqualTo(42)
+                    assertThat(executor.phase).isEqualTo(43)
+                }
+        }
     }
 
     @Nested
