@@ -22,13 +22,8 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler
 @ConditionalOnProperty(name = ["namastack.outbox.enabled"], havingValue = "true", matchIfMissing = true)
 class OutboxCoreThreadingAutoConfiguration {
     private companion object {
-        /**
-         * Below the phase of every outbox lifecycle bean: the executor and the polling scheduler run
-         * before they start and until they have stopped. A starting coordinator may wait for a run
-         * that needs the executor, and a closing context must cancel the active run before the
-         * polling scheduler waits for it.
-         */
-        const val THREAD_POOL_PHASE = -1
+        const val EXECUTOR_PHASE = -1
+        const val POLLING_SCHEDULER_PHASE = 2
     }
 
     @Bean("outboxTaskExecutor", autowireCandidate = false)
@@ -43,7 +38,7 @@ class OutboxCoreThreadingAutoConfiguration {
             .maxPoolSize(properties.toRuntimeSettings().processing.executorMaxPoolSize)
             .threadNamePrefix("outbox-proc-")
             .build()
-            .also { it.phase = THREAD_POOL_PHASE }
+            .also { it.phase = EXECUTOR_PHASE }
 
     @Bean("outboxTaskExecutor", autowireCandidate = false)
     @ConditionalOnMissingBean(name = ["outboxTaskExecutor"])
@@ -65,7 +60,7 @@ class OutboxCoreThreadingAutoConfiguration {
             .poolSize(1)
             .threadNamePrefix("outbox-scheduler-")
             .build()
-            .also { it.phase = THREAD_POOL_PHASE }
+            .also { it.phase = POLLING_SCHEDULER_PHASE }
 
     @Bean("outboxDefaultScheduler", autowireCandidate = false)
     @ConditionalOnMissingBean(name = ["outboxDefaultScheduler"])
@@ -75,6 +70,7 @@ class OutboxCoreThreadingAutoConfiguration {
             .concurrencyLimit(1)
             .threadNamePrefix("outbox-scheduler-")
             .build()
+            .also { it.phase = POLLING_SCHEDULER_PHASE }
 
     @Bean("outboxHeartbeatScheduler", autowireCandidate = false)
     @ConditionalOnMissingBean(name = ["outboxHeartbeatScheduler"])
