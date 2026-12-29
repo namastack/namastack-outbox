@@ -87,7 +87,7 @@ class OutboxProcessingScheduler internal constructor(
     companion object {
         const val SCHEDULER_NAME: String = "outboxDefaultScheduler"
 
-        private val SCHEDULE_METHOD_NAME: String = (OutboxProcessingScheduler::process).name
+        private val SCHEDULE_METHOD_NAME: String = OutboxProcessingScheduler::process.name
         private val SCHEDULE_METHOD: Method = OutboxProcessingScheduler::class.java.getMethod(SCHEDULE_METHOD_NAME)
     }
 
