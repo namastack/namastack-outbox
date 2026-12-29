@@ -20,7 +20,9 @@ internal interface OutboxKeyDispatcher {
      * Runs one processing run for the given partitions.
      *
      * @param partitions Partitions owned by this instance for the duration of the run
-     * @param isCancelled Shutdown signal for this run. Only records already in progress may finish.
+     * @param isCancelled Thread-safe shutdown signal for this run. Once set, stop fetching and
+     *        submitting keys and let workers finish only records already in progress.
+     *        A normal rebalance leaves this signal unchanged.
      */
     fun dispatch(
         partitions: Set<Int>,

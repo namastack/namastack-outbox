@@ -1,57 +1,59 @@
 # ADR-0008: Finish active records during graceful shutdown
 
-- **Status:** Proposed
-- **Date:** 2026-12-28
+- **Status:** Accepted
+- **Date:** 2026-12-29
 - **Decision owner:** Outbox maintainers
 - **Discussion:** [Issue #638](https://github.com/namastack/namastack-outbox/issues/638)
-- **Supersedes:** The shutdown behavior in [ADR-0006](0006-continuous-dispatch.md), decision items 7 and 8
+- **Supersedes:** The shutdown rules in [ADR-0006, decision items 7 and 8](0006-continuous-dispatch.md#decision)
+  and the corresponding [shutdown consequences](0006-continuous-dispatch.md#consequences).
+  Rebalancing and compatibility cooldowns retain their existing behavior.
 
 ## Context
 
-A worker processes a page of records for one key. A single page can contain many records,
-and other keys can already be waiting in the executor. Finishing all accepted keys can keep
-starting handlers long after the scheduler's shutdown timeout expires.
+A worker handling A1 can have A2 on the same page and a task for B1 and B2 waiting in the
+executor. Draining every accepted key starts all three remaining records during shutdown,
+even after the scheduler has stopped waiting. One page can represent a large backlog.
 
-For example, one worker is handling A1, with A2 on the same page and B1 and B2 queued.
-During shutdown only A1 needs to finish. The other three records are still in storage.
+## Requirements and Constraints
 
-## Requirements and constraints
+- Finish A1 and persist its outcome. Leave A2, B1 and B2 available in their original per-key order.
+- Apply this behavior to both dispatch modes with direct and batched completion persistence.
+- Preserve the shutdown timeout, stable local assignments and the existing rebalance behavior.
+- Keep the public API, configuration and persisted data compatible.
 
-Both dispatch modes must preserve the outcome of each active record, per-key order, and
-the bounded wait in `OutboxProcessingScheduler.stop()`. A normal rebalance must still
-drain accepted work. The change needs no new configuration or storage format.
+## Considered Options
 
-## Considered options
-
-- Finish every accepted key. Shutdown duration then depends on the entire backlog of each key.
-- Interrupt the workers. This can interrupt a handler between its side effect and completion
-  write. Cancelling queued futures can also bypass the task cleanup that releases capacity.
-- Check for shutdown between records. Active handlers retain the normal processing chain and
-  unstarted records remain available for the next run.
+1. Drain whole pages. This preserves current behavior but ties shutdown work to the size of the backlog.
+2. Interrupt workers or cancel futures. An interrupt can land between a side effect and its
+   completion write. A cancelled task may never execute the code that releases its slot.
+3. Check the existing run's cancellation signal at dispatch and record boundaries. This lets
+   accepted tasks release their own resources while limiting which records they start.
 
 ## Decision
 
-Use the cancellation signal of the current run in both dispatchers and their workers.
+Use option 3. Each scheduling run owns a cancellation signal that remains set across a restart.
+When stopping, cancel future polls and signal the active run before reporting the scheduler stopped.
 
-1. Check cancellation before selecting keys, loading each group of pages and submitting
-   each task. An in-progress query or submission can return after cancellation.
-2. Check before decoding each record and again immediately before entering the processing
-   chain. A record that passes the last check finishes its chain, including retry scheduling,
-   fallback and the completion write. A skipped record keeps its status, failure count and
-   eligibility time.
-3. Queued tasks exit normally when they run. The dispatcher waits for all accepted tasks
-   to exit before releasing the local partition assignment lock.
-4. A timeout ends the caller's wait. Cancellation stays with that run across a restart.
-   The same scheduler cannot start another run until the old one exits.
-5. Keep rebalance requests separate. Continuous dispatch yields between fetches and both
-   modes finish already accepted keys during a normal rebalance.
+1. Check before querying keys, loading each chunk of pages and submitting each task. An operation
+   already in progress may return after cancellation. Report actual key queries to the polling
+   trigger even when their results will be discarded.
+2. Check before accessing each lazy page entry and once more immediately before entering the
+   processing chain. A record is in progress when it passes that final check. Let its chain finish,
+   including any retry, fallback and completion writes. Cancellation alone is a normal exit.
+3. Allow queued tasks to run their cleanup without invoking handlers. Drain accepted work before
+   releasing the local assignment lock. The scheduler cannot overlap this run with another one.
+4. A due rebalance only stops continuous dispatch from fetching another batch. Both modes finish
+   accepted pages under their usual ordering and failure rules.
 
-## Rationale and consequences
+## Rationale
 
-The processing chain already persists the outcome of one record. Using that boundary avoids
-partial handling and leaves skipped records eligible under the existing ordering and retry
-rules. Shutdown alone consumes no retry and produces no handler failure.
+The processing chain owns the outcome of one record. Checking at its entry preserves that
+responsibility and avoids new persisted states. Separating rebalance from shutdown also prevents
+ordinary partition changes from repeatedly cutting short a busy key's page.
 
-The timeout cannot bound the duration of a handler or a blocking executor submission.
-The assignment lock is local to the instance. Another instance may take over before a slow
-handler finishes, so handlers still need to tolerate duplicate delivery.
+## Consequences
+
+Skipped records retain their status, failure count and next eligible time. The scheduler timeout
+bounds the caller's wait. A running handler, database query or blocked submission can outlast it.
+The assignment lock is local. Another instance may take over while a slow handler is still
+finishing, so handlers must continue to tolerate duplicate delivery.

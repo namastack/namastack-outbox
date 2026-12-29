@@ -135,11 +135,13 @@ class OutboxProcessingScheduler internal constructor(
     /**
      * Unregisters the outbox processing job and performs graceful shutdown.
      *
-     * Cancels future polls and asks the current run to finish only records already in progress,
-     * including retry, fallback and completion writes. Queued tasks exit without starting records.
-     * Waits for the run to end until [OutboxRuntimeSettings.Processing.shutdownTimeout] or interruption.
-     * A run that outlasts the wait stays cancelled across a restart. This scheduler cannot start a
-     * new run until the previous one ends.
+     * Cancels future polls and signals the active run to skip all records it has yet to start.
+     * Each record already admitted to the processor chain finishes normally, including retry,
+     * fallback and persistence. Queued tasks exit without calling a handler.
+     *
+     * Waits for accepted tasks until [OutboxRuntimeSettings.Processing.shutdownTimeout] or interruption.
+     * The run stays cancelled if the wait ends early. Even after [start], this scheduler cannot
+     * begin another run until all tasks from the previous run have exited.
      *
      * @throws RuntimeException if cancelling the scheduled job fails
      */
@@ -163,7 +165,8 @@ class OutboxProcessingScheduler internal constructor(
      *
      * Lets the [OutboxKeyDispatcher] process record keys of the assigned partitions in parallel.
      * Each record is handled by the processor chain (handler → retry → fallback → failure).
-     * A run that keeps dispatching ends when a partition rebalance is due or shutdown starts.
+     * Continuous dispatch yields to a due rebalance after draining accepted keys. Shutdown
+     * instead leaves unstarted records on those keys for a later run.
      * If the job is not scheduled, another run is active, or a compatibility cooldown is active,
      * the run is skipped.
      */
@@ -201,7 +204,7 @@ class OutboxProcessingScheduler internal constructor(
          * One processing run. Once cancelled, it stays cancelled.
          */
         class Run internal constructor() {
-            /** Whether shutdown has cancelled this run, even if the scheduler has since restarted. */
+            /** Once set, workers skip unstarted records even if the scheduler restarts. */
             @Volatile
             var isCancelled: Boolean = false
                 private set
@@ -297,6 +300,7 @@ class OutboxProcessingScheduler internal constructor(
             lock.withLock {
                 if (scheduled) {
                     cancelJob.invoke()
+                    // Publish cancellation to workers before observers can see a stopped scheduler.
                     activeRun?.cancel()
                     scheduled = false
                     log.trace("Processing job cancelled")
@@ -321,7 +325,7 @@ class OutboxProcessingScheduler internal constructor(
 
             if (activeRun === run) {
                 log.warn(
-                    "Shutdown timeout reached after {}ms. The cancelled run may still be finishing active records",
+                    "Shutdown timeout reached after {}ms. Active records may still be finishing.",
                     shutdownTimeout.toMillis(),
                 )
             } else {

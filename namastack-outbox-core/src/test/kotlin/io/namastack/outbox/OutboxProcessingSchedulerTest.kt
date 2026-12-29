@@ -21,12 +21,12 @@ import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
 import org.springframework.core.task.SyncTaskExecutor
 import org.springframework.core.task.TaskExecutor
-import org.springframework.core.task.support.TaskExecutorAdapter
 import org.springframework.scheduling.TaskScheduler
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -73,10 +73,7 @@ class OutboxProcessingSchedulerTest {
         }
     }
 
-    private fun createScheduler(
-        properties: OutboxProperties = this.properties,
-        taskExecutor: TaskExecutor = SyncTaskExecutor(),
-    ): OutboxProcessingScheduler =
+    private fun createScheduler(taskExecutor: TaskExecutor = SyncTaskExecutor()): OutboxProcessingScheduler =
         OutboxProcessingScheduler(
             trigger = trigger,
             taskScheduler = taskScheduler,
@@ -226,11 +223,8 @@ class OutboxProcessingSchedulerTest {
 
         @Test
         fun `stop cancels after shutdown timeout when processing is still running`() {
-            val properties =
-                OutboxProperties().apply {
-                    processing.shutdownTimeout = Duration.ofSeconds(0)
-                }
-            scheduler = createScheduler(properties)
+            properties.processing.shutdownTimeout = Duration.ZERO
+            scheduler = createScheduler()
 
             every { taskScheduler.schedule(any(), trigger) } returns scheduledFuture
             scheduler.start()
@@ -325,38 +319,6 @@ class OutboxProcessingSchedulerTest {
                 processExecutor.shutdownNow()
                 stopExecutor.shutdownNow()
             }
-        }
-    }
-
-    @Nested
-    @DisplayName("Rebalancing")
-    inner class Rebalancing {
-        @Test
-        fun `batch dispatch queries keys without checking for a rebalance`() {
-            every { partitionCoordinator.isRebalanceDue() } returns true
-            prepareFindRecordKeysInPartitions(emptyList())
-            scheduler.start()
-
-            scheduler.process()
-
-            verify(exactly = 0) { partitionCoordinator.isRebalanceDue() }
-            verify(exactly = 1) { recordRepository.findRecordKeysInPartitions(any(), any(), any()) }
-        }
-
-        @Test
-        fun `continuous dispatch resumes fetching once a rebalance is no longer due`() {
-            properties.polling.dispatchMode = "continuous"
-            scheduler = createScheduler()
-            prepareFindRecordKeysInPartitions(emptyList())
-            scheduler.start()
-
-            every { partitionCoordinator.isRebalanceDue() } returns true
-            scheduler.process()
-            verify(exactly = 0) { recordRepository.findRecordKeysInPartitions(any(), any(), any()) }
-
-            every { partitionCoordinator.isRebalanceDue() } returns false
-            scheduler.process()
-            verify(exactly = 1) { recordRepository.findRecordKeysInPartitions(any(), any(), any()) }
         }
     }
 
@@ -463,21 +425,22 @@ class OutboxProcessingSchedulerTest {
 
         @Test
         fun `asks the dispatcher to stop when shutdown starts during a run`() {
-            val isCancelled = AtomicReference<() -> Boolean>()
+            every { partitionCoordinator.isRebalanceDue() } returns false
+            val shouldStop = AtomicReference<() -> Boolean>()
             val release = CountDownLatch(1)
             every { keyDispatcher.dispatch(any(), any()) } answers {
-                isCancelled.set(secondArg())
+                shouldStop.set(secondArg())
                 release.await(5, SECONDS)
             }
             val executor = Executors.newFixedThreadPool(2)
             try {
                 val processing = executor.submit { scheduler.process() }
-                await().atMost(2, SECONDS).until { isCancelled.get() != null }
-                assertThat(isCancelled.get()()).isFalse()
+                await().atMost(2, SECONDS).until { shouldStop.get() != null }
+                assertThat(shouldStop.get()()).isFalse()
 
                 val stopping = executor.submit { scheduler.stop() }
 
-                await().atMost(2, SECONDS).until { isCancelled.get()() }
+                await().atMost(2, SECONDS).until { shouldStop.get()() }
                 assertThat(stopping.isDone).describedAs("stop waits for the run").isFalse()
                 release.countDown()
                 processing.get(5, SECONDS)
@@ -491,21 +454,153 @@ class OutboxProcessingSchedulerTest {
     }
 
     @Nested
+    inner class DispatchBoundaries {
+        @BeforeEach
+        fun setUp() {
+            // Inline callbacks can request stop without waiting for their own run.
+            properties.processing.shutdownTimeout = Duration.ZERO
+            every { taskScheduler.schedule(any(), trigger) } returns scheduledFuture
+            every { recordProcessorChainInvoker.process(any()) } returns OutboxRecordProcessingOutcome.COMPLETED
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = ["batch", "continuous"])
+        fun `a cancelled run never queries keys or reports a poll`(mode: String) {
+            every { partitionCoordinator.withStableAssignments<Any?>(any()) } answers {
+                scheduler.stop()
+                firstArg<(Set<Int>) -> Any?>().invoke(setOf(1))
+            }
+
+            runOnce(mode)
+
+            verify(exactly = 0) { recordRepository.findRecordKeysInPartitions(any(), any(), any()) }
+            verify(exactly = 0) { trigger.onPollResult(any(), any()) }
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = ["batch", "continuous"])
+        fun `shutdown during a query reports its result without loading pages`(mode: String) {
+            every { recordRepository.findRecordKeysInPartitions(any(), any(), any()) } answers {
+                scheduler.stop()
+                listOf("A")
+            }
+
+            runOnce(mode)
+
+            verify(exactly = 1) { trigger.onPollResult(1, properties.polling.batchSize) }
+            verify(exactly = 0) { recordRepository.findIncompleteRecordPages(any()) }
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = ["batch", "continuous"])
+        fun `shutdown during page loading prevents submission`(mode: String) {
+            prepareFindRecordKeysInPartitions(listOf("A"))
+            every { recordRepository.findIncompleteRecordPages(any()) } answers {
+                scheduler.stop()
+                mapOf("A" to emptyPage)
+            }
+            var submissions = 0
+
+            runOnce(mode) { task ->
+                submissions++
+                task.run()
+            }
+
+            assertThat(submissions).isZero()
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = ["batch", "continuous"])
+        fun `shutdown during submission skips queued work and subsequent submissions`(mode: String) {
+            prepareFindRecordKeysInPartitions(listOf("A", "B"))
+            var decoded = 0
+            for (key in listOf("A", "B")) {
+                pagesByKey[key] =
+                    LazyOutboxRecordPage(listOf(key)) {
+                        decoded++
+                        OutboxRecordTestFactory.outboxRecord(recordKey = it, nextRetryAt = fixedInstant)
+                    }
+            }
+            val queued = CompletableFuture<Runnable>()
+            var submissions = 0
+            val run =
+                CompletableFuture.runAsync {
+                    runOnce(mode) { task ->
+                        submissions++
+                        scheduler.stop()
+                        if (!queued.complete(task)) task.run()
+                    }
+                }
+
+            // Even after the zero timeout the dispatcher must drain the accepted task before returning.
+            val task = queued.get(2, SECONDS)
+            try {
+                assertStaysBlocked(run)
+            } finally {
+                task.run()
+                run.get(2, SECONDS)
+            }
+
+            assertThat(submissions).isOne()
+            assertThat(decoded).isZero()
+            verify(exactly = 0) { recordProcessorChainInvoker.process(any()) }
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = ["batch", "continuous"])
+        fun `a due rebalance lets accepted keys finish their pages`(mode: String) {
+            val first = OutboxRecordTestFactory.outboxRecord(recordKey = "A", nextRetryAt = fixedInstant)
+            val second = OutboxRecordTestFactory.outboxRecord(recordKey = "A", nextRetryAt = fixedInstant)
+            val other = OutboxRecordTestFactory.outboxRecord(recordKey = "B", nextRetryAt = fixedInstant)
+            every { recordRepository.findRecordKeysInPartitions(any(), any(), any()) } returns
+                listOf("A", "B") andThen emptyList()
+            every { trigger.nextExecution(any()) } returns fixedInstant.plusSeconds(5)
+            prepareRecordPage("A", listOf(first, second))
+            prepareRecordPage("B", listOf(other))
+            properties.polling.batchSize = 2
+            var rebalanceDue = false
+            every { partitionCoordinator.isRebalanceDue() } answers { rebalanceDue }
+            every { recordProcessorChainInvoker.process(first) } answers {
+                rebalanceDue = true
+                OutboxRecordProcessingOutcome.COMPLETED
+            }
+
+            runOnce(mode)
+
+            verify(exactly = 1) { recordProcessorChainInvoker.process(first) }
+            verify(exactly = 1) { recordProcessorChainInvoker.process(second) }
+            verify(exactly = 1) { recordProcessorChainInvoker.process(other) }
+            verify(exactly = 1) { recordRepository.findRecordKeysInPartitions(any(), any(), any()) }
+        }
+
+        private fun runOnce(
+            mode: String,
+            executor: TaskExecutor = SyncTaskExecutor(),
+        ) {
+            properties.polling.dispatchMode = mode
+            scheduler = createScheduler(executor)
+            scheduler.start()
+            scheduler.process()
+        }
+    }
+
+    @Nested
     @DisplayName("Shutdown timeout")
     inner class ShutdownTimeoutTestCase {
         private val shutdownTimeout = Duration.ofMillis(200)
         private val keyDispatcher = mockk<OutboxKeyDispatcher>(relaxed = true)
         private val executor = Executors.newCachedThreadPool()
         private val releaseFirstRun = CountDownLatch(1)
-        private val cancellations = CopyOnWriteArrayList<() -> Boolean>()
+        private val shouldStops = CopyOnWriteArrayList<() -> Boolean>()
 
         @BeforeEach
         fun setUp() {
             every { taskScheduler.schedule(any(), trigger) } returns scheduledFuture
+            every { partitionCoordinator.isRebalanceDue() } returns false
             every { keyDispatcher.isCompatibilityCooldownActive() } returns false
             every { keyDispatcher.dispatch(any(), any()) } answers {
-                cancellations.add(secondArg())
-                if (cancellations.size == 1) releaseFirstRun.await(5, SECONDS)
+                shouldStops.add(secondArg())
+                if (shouldStops.size == 1) releaseFirstRun.await(5, SECONDS)
             }
             scheduler = schedulerWith(keyDispatcher, shutdownTimeout)
             scheduler.start()
@@ -525,7 +620,7 @@ class OutboxProcessingSchedulerTest {
 
             assertThat(processing.isDone).describedAs("run outlasted the shutdown timeout").isFalse()
             assertThat(scheduler.isRunning()).isFalse()
-            assertThat(cancellations.single()()).isTrue()
+            assertThat(shouldStops.single()()).isTrue()
 
             releaseFirstRun.countDown()
             processing.get(5, SECONDS)
@@ -541,16 +636,16 @@ class OutboxProcessingSchedulerTest {
             scheduler.process()
 
             assertThat(scheduler.isRunning()).isTrue()
-            assertThat(cancellations).describedAs("no run started while the previous run is active").hasSize(1)
-            assertThat(cancellations.single()()).isTrue()
+            assertThat(shouldStops).describedAs("no run started while the previous run is active").hasSize(1)
+            assertThat(shouldStops.single()()).isTrue()
 
             releaseFirstRun.countDown()
             processing.get(5, SECONDS)
             scheduler.process()
 
-            assertThat(cancellations).hasSize(2)
-            assertThat(cancellations[0]()).describedAs("previous run").isTrue()
-            assertThat(cancellations[1]()).describedAs("next run").isFalse()
+            assertThat(shouldStops).hasSize(2)
+            assertThat(shouldStops[0]()).describedAs("previous run").isTrue()
+            assertThat(shouldStops[1]()).describedAs("next run").isFalse()
         }
 
         @Test
@@ -570,54 +665,40 @@ class OutboxProcessingSchedulerTest {
 
         @ParameterizedTest
         @ValueSource(strings = ["batch", "continuous"])
-        fun `cancelled run starts no further record or fetch after timeout and restart`(mode: String) {
-            val properties =
-                OutboxProperties().apply {
-                    polling.batchSize = 1
-                    polling.dispatchMode = mode
-                    processing.shutdownTimeout = shutdownTimeout
-                }
-            every { trigger.nextExecution(any()) } returns Instant.now(clock).plus(Duration.ofMinutes(1))
-
-            val pending = CopyOnWriteArrayList(listOf("A", "B"))
-            every { recordRepository.findRecordKeysInPartitions(any(), any(), any()) } answers { pending.take(1) }
-            val recordA = dueRecord("A")
-            val recordB = dueRecord("B")
-            val successor = dueRecord("A")
-            prepareRecordPage("A", listOf(recordA, successor))
-            prepareRecordPage("B", listOf(recordB))
-
-            val processedKeys = CopyOnWriteArrayList<String>()
-            val releaseA = CountDownLatch(1)
-            every { recordProcessorChainInvoker.process(any()) } answers {
-                val record = firstArg<OutboxRecord<*>>()
-                if (record.key == "A") releaseA.await(5, SECONDS)
-                pending.remove(record.key)
-                processedKeys.add(record.key)
+        fun `a timed out run stays cancelled across restart and cannot overlap a new run`(mode: String) {
+            properties.polling.dispatchMode = mode
+            properties.polling.batchSize = 1
+            val first = dueRecord("A")
+            val second = dueRecord("A")
+            prepareRecordPage("A", listOf(first, second))
+            every { recordRepository.findRecordKeysInPartitions(any(), any(), any()) } returns
+                listOf("A") andThen emptyList()
+            every { trigger.nextExecution(any()) } returns fixedInstant.plusSeconds(5)
+            val entered = CountDownLatch(1)
+            every { recordProcessorChainInvoker.process(first) } answers {
+                entered.countDown()
+                check(releaseFirstRun.await(5, SECONDS))
                 OutboxRecordProcessingOutcome.COMPLETED
             }
-
-            scheduler = createScheduler(properties, TaskExecutorAdapter(executor))
+            scheduler = createScheduler(TaskExecutor { executor.execute(it) })
             scheduler.start()
-
             val processing = executor.submit { scheduler.process() }
-            await().atMost(2, SECONDS).untilAsserted {
-                verify(exactly = 1) { recordProcessorChainInvoker.process(recordA) }
-            }
+            assertThat(entered.await(2, SECONDS)).isTrue()
 
             scheduler.stop()
             scheduler.start()
             scheduler.process()
-            releaseA.countDown()
+            assertThat(processing.isDone).isFalse()
+            releaseFirstRun.countDown()
             processing.get(5, SECONDS)
 
-            assertThat(processedKeys).containsExactly("A")
             verify(exactly = 1) { recordRepository.findRecordKeysInPartitions(any(), any(), any()) }
+            verify(exactly = 0) { recordProcessorChainInvoker.process(second) }
         }
 
         private fun startBlockedRun(): Future<*> {
             val processing = executor.submit { scheduler.process() }
-            await().atMost(2, SECONDS).until { cancellations.isNotEmpty() }
+            await().atMost(2, SECONDS).until { shouldStops.isNotEmpty() }
             return processing
         }
 

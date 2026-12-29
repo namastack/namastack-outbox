@@ -41,6 +41,7 @@ internal class BatchKeyDispatcher(
         isCancelled: () -> Boolean,
     ) {
         if (isCancelled()) return
+
         val recordKeys = queryRecordKeys(partitions)
         trigger.onPollResult(found = recordKeys.size, requested = batchSize)
         if (recordKeys.isEmpty()) return
@@ -68,16 +69,17 @@ internal class BatchKeyDispatcher(
             emptyList()
         }
 
+    /** Stop at the next load or submission boundary and drain every accepted task, even on early return. */
     private fun processBatch(
         recordKeys: List<String>,
         isCancelled: () -> Boolean,
     ) {
         val completions = ArrayList<CompletableFuture<*>>(recordKeys.size)
         try {
-            recordKeys.chunked(MAX_RECORD_KEYS_PER_FETCH).forEach { chunk ->
+            for (chunk in recordKeys.chunked(MAX_RECORD_KEYS_PER_FETCH)) {
                 if (isCancelled()) return
                 val pages = recordRepository.findIncompleteRecordPages(chunk.toSet())
-                chunk.forEach { key ->
+                for (key in chunk) {
                     if (isCancelled()) return
                     val page = pages.getValue(key)
                     val completion =
@@ -94,7 +96,7 @@ internal class BatchKeyDispatcher(
         } finally {
             // Failed fetches, rejected submissions and interrupts must not release active assignments.
             CompletableFuture.allOf(*completions.toTypedArray()).join()
+            log.debug("Finished {} submitted key tasks", completions.size)
         }
-        log.debug("Finished batch with {} submitted key tasks", completions.size)
     }
 }

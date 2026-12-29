@@ -29,7 +29,7 @@ internal object OutboxKeyDispatcherFactory {
      * @param recordProcessorChainInvoker Invoker for the instrumented record processor chain
      * @param taskExecutor Executor for parallel key processing
      * @param clock Clock for time calculations
-     * @param isRebalanceDue Reports when continuous dispatch should yield to a rebalance
+     * @param isRebalanceDue Tells continuous dispatch when to yield between fetches
      * @return The configured key dispatcher
      */
     fun create(

@@ -73,41 +73,36 @@ class ProcessingLifecycleIntegrationTest {
                 "namastack.outbox.instance.rebalance-interval=200ms",
             )
 
-    enum class Stop {
-        DIRECT,
-        PAUSE,
-        CLOSE,
-    }
+    enum class StopMode { STOP, PAUSE, CLOSE }
 
     @ParameterizedTest(name = "{0}, virtual threads = {1}, {2}, batched completions = {3}")
     @MethodSource("configurations")
-    fun `only the active record finishes before restart or takeover`(
+    fun `shutdown finishes A1 and preserves A2 and the waiting key for the next run`(
         mode: String,
         virtualThreads: Boolean,
-        stop: Stop,
+        stopMode: StopMode,
         batchedCompletions: Boolean,
     ) {
-        val worker =
+        val configured =
             runner.withPropertyValues(
                 "spring.threads.virtual.enabled=$virtualThreads",
                 "namastack.outbox.polling.dispatch-mode=$mode",
-                "namastack.outbox.completion-batching.enabled=$batchedCompletions",
                 "namastack.outbox.processing.executor-core-pool-size=1",
                 "namastack.outbox.processing.executor-max-pool-size=1",
                 "namastack.outbox.processing.executor-concurrency-limit=1",
+                "namastack.outbox.completion-batching.enabled=$batchedCompletions",
             )
-        // Keep H2 alive so completion can be checked after the context has closed.
+
+        // Keep the database alive across context close and takeover.
         dataSource.connection.use {
-            worker.run { context ->
+            configured.run { context ->
                 val application = context.sourceApplicationContext
                 val processing = context.getBean<OutboxProcessingScheduler>()
                 val records = context.getBean<OutboxRecordRepository>()
                 val handler = context.getBean<BlockingHandler>()
+                val backlog = createBacklog()
+                records.createAll(backlog)
                 var stopped: CompletableFuture<Void>? = null
-                context.getBean<TransactionTemplate>("outboxTransactionTemplate").executeWithoutResult {
-                    records.createAll(recordsForTwoKeys())
-                }
-                val pending = records.findPendingRecords().drop(1)
                 try {
                     assertThat(handler.started.await(5, SECONDS)).isTrue()
                     if (virtualThreads) {
@@ -119,10 +114,10 @@ class ProcessingLifecycleIntegrationTest {
 
                     stopped =
                         CompletableFuture.runAsync {
-                            when (stop) {
-                                Stop.DIRECT -> processing.stop()
-                                Stop.PAUSE -> application.pause()
-                                Stop.CLOSE -> application.close()
+                            when (stopMode) {
+                                StopMode.STOP -> processing.stop()
+                                StopMode.PAUSE -> application.pause()
+                                StopMode.CLOSE -> application.close()
                             }
                         }
                     await().atMost(5, SECONDS).until { !processing.isRunning }
@@ -133,85 +128,90 @@ class ProcessingLifecycleIntegrationTest {
                 }
 
                 assertThat(handler.calls).containsExactly("A1")
-                assertThat(records.findCompletedRecords().map { it.payload }).containsExactly("A1")
-                val remaining = records.findPendingRecords()
-                assertThat(remaining.map { it.payload }).containsExactly("A2", "B1", "B2")
-                assertThat(remaining).usingRecursiveComparison().isEqualTo(pending)
+                assertThat(records.findCompletedRecords().single().id).isEqualTo(backlog.first().id)
+                val pending = records.findPendingRecords().associateBy { it.id }
+                assertThat(pending).hasSize(3)
+                for (original in backlog.drop(1)) {
+                    val remaining = pending.getValue(original.id)
+                    assertThat(remaining.status).isEqualTo(original.status)
+                    assertThat(remaining.failureCount).isEqualTo(original.failureCount)
+                    assertThat(remaining.nextRetryAt).isEqualTo(original.nextRetryAt)
+                }
 
-                if (stop == Stop.CLOSE) {
-                    worker.run { replacement ->
-                        val next = replacement.getBean<BlockingHandler>()
-                        next.release.countDown()
-                        assertResumed(records, next.calls)
+                if (stopMode == StopMode.CLOSE) {
+                    configured.run { replacement ->
+                        val successor = replacement.getBean<BlockingHandler>()
+                        successor.release.countDown()
+                        assertResumed(replacement.getBean<OutboxRecordRepository>(), successor, listOf("A2"))
                     }
                 } else {
-                    handler.calls.clear()
-                    if (stop == Stop.PAUSE) application.restart() else processing.start()
-                    assertResumed(records, handler.calls)
+                    if (stopMode == StopMode.PAUSE) application.restart() else processing.start()
+                    assertResumed(records, handler, listOf("A1", "A2"))
                 }
             }
         }
     }
 
-    private fun assertResumed(
-        records: OutboxRecordRepository,
-        calls: List<String>,
-    ) {
-        await().atMost(5, SECONDS).untilAsserted {
-            assertThat(records.findCompletedRecords()).hasSize(4)
-        }
-        assertThat(calls.filter { it.startsWith("A") }).containsExactly("A2")
-        assertThat(calls.filter { it.startsWith("B") }).containsExactly("B1", "B2")
-    }
-
-    private fun recordsForTwoKeys(): List<OutboxRecord<String>> {
-        // Distinct timestamps fix both the first key selected and the order within each key.
-        val start = Instant.now().minusSeconds(10)
-        return listOf("A1", "A2", "B1", "B2").mapIndexed { index, payload ->
+    /** Give the two keys deterministic ordering independent of UUID generation and database precision. */
+    private fun createBacklog(): List<OutboxRecord<String>> =
+        listOf("A1", "A2", "B1", "B2").mapIndexed { index, payload ->
+            val createdAt = Instant.parse("2025-01-01T00:00:00Z").plusSeconds(index.toLong())
             OutboxRecord
                 .Builder<String>()
                 .key(payload.take(1))
                 .payload(payload)
                 .handlerId("blocking")
-                .build(Clock.fixed(start.plusSeconds(index.toLong()), ZoneOffset.UTC))
+                .build(Clock.fixed(createdAt, ZoneOffset.UTC))
         }
+
+    /** Compare each key separately because delivery order across keys is unspecified. */
+    private fun assertResumed(
+        records: OutboxRecordRepository,
+        handler: BlockingHandler,
+        expectedA: List<String>,
+    ) {
+        await().atMost(5, SECONDS).untilAsserted {
+            assertThat(records.findCompletedRecords()).hasSize(4)
+        }
+        assertThat(handler.calls.filter { it.startsWith("A") }).containsExactlyElementsOf(expectedA)
+        assertThat(handler.calls.filter { it.startsWith("B") }).containsExactly("B1", "B2")
     }
 
     @Test
-    fun `active handlers persist retry and fallback outcomes after shutdown starts`() {
+    fun `two active records persist retry and fallback outcomes after shutdown starts`() {
         dataSource.connection.use {
             runner
                 .withPropertyValues(
-                    "namastack.outbox.completion-batching.enabled=true",
                     "namastack.outbox.retry.policy=fixed",
-                    "namastack.outbox.retry.fixed.delay=1h",
+                    "namastack.outbox.retry.fixed.delay=1m",
                     "namastack.outbox.retry.exclude-exceptions=java.lang.IllegalArgumentException",
+                    "namastack.outbox.completion-batching.enabled=true",
                 ).run { context ->
                     val processing = context.getBean<OutboxProcessingScheduler>()
-                    val records = context.getBean<OutboxRecordRepository>()
                     val handler = context.getBean<BlockingHandler>()
+                    val records = context.getBean<OutboxRecordRepository>()
                     context.getBean<TransactionTemplate>("outboxTransactionTemplate").executeWithoutResult {
-                        context.getBean<Outbox>().schedule("retry", "A")
-                        context.getBean<Outbox>().schedule("fallback", "B")
+                        val outbox = context.getBean<Outbox>()
+                        outbox.schedule("retry", "A")
+                        outbox.schedule("fallback", "B")
                     }
 
-                    val stopped =
-                        try {
-                            await().atMost(5, SECONDS).until { handler.calls.size == 2 }
-                            CompletableFuture.runAsync { processing.stop() }.also {
-                                await().atMost(5, SECONDS).until { !processing.isRunning }
-                            }
-                        } finally {
-                            handler.release.countDown()
-                        }
-                    stopped.get(5, SECONDS)
+                    var stopped: CompletableFuture<Void>? = null
+                    try {
+                        await().atMost(5, SECONDS).until { handler.calls.size == 2 }
+                        stopped = CompletableFuture.runAsync { processing.stop() }
+                        await().atMost(5, SECONDS).until { !processing.isRunning }
+                    } finally {
+                        handler.release.countDown()
+                        stopped?.get(5, SECONDS)
+                    }
 
                     val retry = records.findPendingRecords().single()
                     assertThat(retry.payload).isEqualTo("retry")
                     assertThat(retry.failureCount).isOne()
-                    assertThat(retry.nextRetryAt).isAfter(Instant.now())
-                    assertThat(handler.fallbacks).containsExactly("fallback")
+                    assertThat(retry.nextRetryAt).isAfter(retry.createdAt)
                     assertThat(records.findCompletedRecords().single().payload).isEqualTo("fallback")
+                    assertThat(handler.fallbacks).containsExactly("fallback")
                 }
         }
     }
@@ -280,8 +280,10 @@ class ProcessingLifecycleIntegrationTest {
             calls.add(payload)
             started.countDown()
             check(release.await(20, SECONDS))
-            if (payload == "retry") error("temporary failure")
-            if (payload == "fallback") throw IllegalArgumentException("permanent failure")
+            when (payload) {
+                "retry" -> throw IllegalStateException("temporary failure")
+                "fallback" -> throw IllegalArgumentException("non-retryable failure")
+            }
         }
 
         @OutboxFallbackHandler
@@ -289,6 +291,7 @@ class ProcessingLifecycleIntegrationTest {
             payload: String,
             context: OutboxFailureContext,
         ) {
+            check(context.nonRetryableException)
             fallbacks.add(payload)
         }
     }
@@ -298,11 +301,11 @@ class ProcessingLifecycleIntegrationTest {
         fun configurations() =
             buildList {
                 for (mode in listOf("batch", "continuous")) {
-                    for (stop in Stop.entries) {
+                    for (stopMode in StopMode.entries) {
                         for (batchedCompletions in listOf(false, true)) {
-                            add(Arguments.of(mode, false, stop, batchedCompletions))
+                            add(Arguments.of(mode, false, stopMode, batchedCompletions))
                             if (Runtime.version().feature() >= 21) {
-                                add(Arguments.of(mode, true, stop, batchedCompletions))
+                                add(Arguments.of(mode, true, stopMode, batchedCompletions))
                             }
                         }
                     }

@@ -271,7 +271,7 @@
       "type": "java.time.Duration",
       "sourceType": "io.namastack.outbox.OutboxProperties$Processing",
       "defaultValue": "30s",
-      "description": "Maximum time to wait for the current processing cycle to complete during application shutdown. If the timeout is exceeded, shutdown proceeds without waiting for completion. Default: 30s."
+      "description": "Maximum time the processing scheduler waits during shutdown. Active records finish their processing chain and may outlast the wait. Queued and subsequent records stay pending. The completion batcher uses the same timeout for its own shutdown wait."
     },
     {
       "name": "namastack.outbox.instance.graceful-shutdown-timeout",

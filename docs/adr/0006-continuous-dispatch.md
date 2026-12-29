@@ -6,7 +6,8 @@
 - **Discussion:** [How should the scheduler poll again without waiting when records are pending?](https://github.com/orgs/namastack/discussions/537)
 - **Related:** issue #545
 - **Supersedes:** None
-- **Proposed amendment:** [ADR-0008](0008-graceful-shutdown.md) covers shutdown in items 7 and 8.
+- **Partially superseded by:** [ADR-0008](0008-graceful-shutdown.md) replaces the shutdown rules
+  in decision items 7 and 8 and the corresponding [consequences](#consequences).
 
 ## Context
 
@@ -218,6 +219,10 @@ the trigger keeps one path for starting runs; removing the pause after a full ru
 of issue #540 for both modes.
 
 ## Consequences
+
+> [ADR-0008](0008-graceful-shutdown.md#decision) supersedes the shutdown behavior described below.
+> In both modes, workers finish only records already in progress. A normal rebalance still drains
+> accepted keys. Compatibility cooldowns are unchanged.
 
 - Free capacity is reused while slow keys run, and records that arrive during a slow key are
   picked up within one polling interval.

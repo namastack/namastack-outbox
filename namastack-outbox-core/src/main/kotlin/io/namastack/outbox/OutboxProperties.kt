@@ -114,7 +114,8 @@ data class OutboxProperties(
      * @param executorCorePoolSize Core pool size for the processing executor
      * @param executorMaxPoolSize Maximum pool size for the processing executor
      * @param executorConcurrencyLimit Concurrency limit for the virtual thread executor (-1 for no limit)
-     * @param shutdownTimeout Maximum time to wait for processing to complete during shutdown (default: 30s)
+     * @param shutdownTimeout Maximum time the scheduler waits for active records and queued tasks to exit.
+     * Active records may finish later. Unstarted records stay pending for a subsequent run.
      */
     data class Processing(
         var stopOnFirstFailure: Boolean = true,

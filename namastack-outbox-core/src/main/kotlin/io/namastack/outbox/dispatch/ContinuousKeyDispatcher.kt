@@ -44,7 +44,7 @@ import java.util.concurrent.CompletionException
  * @param settings Effective runtime settings
  * @param trigger Polling trigger that receives poll results and provides the wait timeout
  * @param clock Clock for wait-timeout calculations
- * @param isRebalanceDue Reports when to stop fetching and let accepted keys finish before a rebalance
+ * @param isRebalanceDue Stops refilling between fetches while allowing accepted keys to finish their pages
  *
  * @author Aleksander Zamojski
  * @since 2.0.0
@@ -109,7 +109,7 @@ internal class ContinuousKeyDispatcher(
         }
 
         /**
-         * Checks whether to continue between fetches. Shutdown also stops work within a fetch.
+         * Rebalancing stops the next fetch. Only shutdown also stops work within a fetched batch.
          */
         private fun shouldKeepDispatching(): Boolean {
             if (stopped) return false
@@ -117,12 +117,8 @@ internal class ContinuousKeyDispatcher(
                 log.debug("Stopping continuous dispatch because the processing thread was interrupted")
                 return false
             }
-            if (isCancelled()) {
-                log.debug("Stopping continuous dispatch because the scheduler is shutting down")
-                return false
-            }
-            if (isRebalanceDue()) {
-                log.debug("Stopping continuous dispatch because a rebalance is due")
+            if (isCancelled() || isRebalanceDue()) {
+                log.debug("Stopping continuous dispatch because a rebalance is due or the scheduler is shutting down")
                 return false
             }
             if (keyProcessor.isCompatibilityCooldownActive()) {
@@ -186,10 +182,10 @@ internal class ContinuousKeyDispatcher(
          */
         private fun submitKeys(keys: List<String>) {
             try {
-                keys.chunked(MAX_RECORD_KEYS_PER_FETCH).forEach { chunk ->
+                for (chunk in keys.chunked(MAX_RECORD_KEYS_PER_FETCH)) {
                     if (isCancelled()) return
                     val pages = recordRepository.findIncompleteRecordPages(chunk.toSet())
-                    chunk.forEach { key ->
+                    for (key in chunk) {
                         if (isCancelled()) return
                         submitKey(key, pages.getValue(key))
                     }
@@ -273,7 +269,7 @@ internal class ContinuousKeyDispatcher(
                         stopped = true
                     }
                 }
-            } catch (_: InterruptedException) {
+            } catch (ex: InterruptedException) {
                 Thread.currentThread().interrupt()
                 log.debug("Interrupted while waiting for record keys to finish; stopping dispatch")
                 stopped = true
