@@ -44,6 +44,7 @@ import java.util.concurrent.CompletionException
  * @param settings Effective runtime settings
  * @param trigger Polling trigger that receives poll results and provides the wait timeout
  * @param clock Clock for wait-timeout calculations
+ * @param isRebalanceDue Stops refilling between fetches while allowing accepted keys to finish their pages
  *
  * @author Aleksander Zamojski
  * @since 2.0.0
@@ -55,6 +56,7 @@ internal class ContinuousKeyDispatcher(
     private val settings: OutboxRuntimeSettings,
     private val trigger: OutboxPollingTrigger,
     private val clock: Clock,
+    private val isRebalanceDue: () -> Boolean,
 ) : OutboxKeyDispatcher {
     private companion object {
         private val MIN_WAIT_TIMEOUT: Duration = Duration.ofMillis(1)
@@ -68,8 +70,8 @@ internal class ContinuousKeyDispatcher(
 
     override fun dispatch(
         partitions: Set<Int>,
-        shouldStop: () -> Boolean,
-    ) = Run(partitions, shouldStop).execute()
+        isCancelled: () -> Boolean,
+    ) = Run(partitions, isCancelled).execute()
 
     override fun isCompatibilityCooldownActive(): Boolean = keyProcessor.isCompatibilityCooldownActive()
 
@@ -79,7 +81,7 @@ internal class ContinuousKeyDispatcher(
      */
     private inner class Run(
         private val partitions: Set<Int>,
-        private val shouldStop: () -> Boolean,
+        private val isCancelled: () -> Boolean,
     ) {
         private val inFlightKeys = InFlightKeys(batchSize)
 
@@ -107,7 +109,7 @@ internal class ContinuousKeyDispatcher(
         }
 
         /**
-         * Single place for every reason to stop dispatching new keys in this run.
+         * Rebalancing stops the next fetch. Only shutdown also stops work within a fetched batch.
          */
         private fun shouldKeepDispatching(): Boolean {
             if (stopped) return false
@@ -115,7 +117,7 @@ internal class ContinuousKeyDispatcher(
                 log.debug("Stopping continuous dispatch because the processing thread was interrupted")
                 return false
             }
-            if (shouldStop()) {
+            if (isCancelled() || isRebalanceDue()) {
                 log.debug("Stopping continuous dispatch because a rebalance is due or the scheduler is shutting down")
                 return false
             }
@@ -180,9 +182,13 @@ internal class ContinuousKeyDispatcher(
          */
         private fun submitKeys(keys: List<String>) {
             try {
-                keys.chunked(MAX_RECORD_KEYS_PER_FETCH).forEach { chunk ->
+                for (chunk in keys.chunked(MAX_RECORD_KEYS_PER_FETCH)) {
+                    if (isCancelled()) return
                     val pages = recordRepository.findIncompleteRecordPages(chunk.toSet())
-                    chunk.forEach { key -> submitKey(key, pages.getValue(key)) }
+                    for (key in chunk) {
+                        if (isCancelled()) return
+                        submitKey(key, pages.getValue(key))
+                    }
                 }
             } catch (ex: Exception) {
                 log.error("Error dispatching record keys; stopping dispatch for this run", ex)
@@ -223,7 +229,7 @@ internal class ContinuousKeyDispatcher(
         ) {
             var succeeded = false
             try {
-                succeeded = keyProcessor.process(key, page)
+                succeeded = keyProcessor.process(key, page, isCancelled)
             } finally {
                 if (!succeeded) {
                     log.debug("Stopping continuous dispatch because processing of key {} failed", key)

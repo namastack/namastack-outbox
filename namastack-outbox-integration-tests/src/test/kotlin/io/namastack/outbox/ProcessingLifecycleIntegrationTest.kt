@@ -1,5 +1,6 @@
 package io.namastack.outbox
 
+import io.namastack.outbox.annotation.OutboxFallbackHandler
 import io.namastack.outbox.annotation.OutboxHandler
 import io.namastack.outbox.config.JdbcOutboxAutoConfiguration
 import io.namastack.outbox.config.JdbcOutboxCompletionAutoConfiguration
@@ -9,6 +10,7 @@ import io.namastack.outbox.config.OutboxCoreInfrastructureAutoConfiguration
 import io.namastack.outbox.config.OutboxCoreProcessingAutoConfiguration
 import io.namastack.outbox.config.OutboxCoreSchedulingAutoConfiguration
 import io.namastack.outbox.config.OutboxCoreThreadingAutoConfiguration
+import io.namastack.outbox.handler.OutboxFailureContext
 import io.namastack.outbox.partition.PartitionCoordinator
 import io.namastack.outbox.partition.PartitionHasher
 import org.assertj.core.api.Assertions.assertThat
@@ -25,9 +27,13 @@ import org.springframework.boot.autoconfigure.task.TaskSchedulingAutoConfigurati
 import org.springframework.boot.test.context.runner.ApplicationContextRunner
 import org.springframework.context.ApplicationContext
 import org.springframework.jdbc.support.JdbcTransactionManager
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler
 import org.springframework.test.util.ReflectionTestUtils
 import org.springframework.transaction.support.TransactionTemplate
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
@@ -67,52 +73,145 @@ class ProcessingLifecycleIntegrationTest {
                 "namastack.outbox.instance.rebalance-interval=200ms",
             )
 
-    @ParameterizedTest(name = "{0}, virtual threads = {1}, pause = {2}, batched completions = {3}")
+    enum class StopMode { STOP, PAUSE, CLOSE }
+
+    @ParameterizedTest(name = "{0}, virtual threads = {1}, {2}, batched completions = {3}")
     @MethodSource("configurations")
-    fun `signals shutdown while a handler is blocked and persists its completion`(
+    fun `shutdown finishes A1 and preserves A2 and the waiting key for the next run`(
         mode: String,
         virtualThreads: Boolean,
-        pause: Boolean,
+        stopMode: StopMode,
         batchedCompletions: Boolean,
     ) {
-        // Keep H2 alive so completion can be checked after the context has closed.
+        val configured =
+            runner.withPropertyValues(
+                "spring.threads.virtual.enabled=$virtualThreads",
+                "namastack.outbox.polling.dispatch-mode=$mode",
+                "namastack.outbox.processing.executor-core-pool-size=1",
+                "namastack.outbox.processing.executor-max-pool-size=1",
+                "namastack.outbox.processing.executor-concurrency-limit=1",
+                "namastack.outbox.completion-batching.enabled=$batchedCompletions",
+            )
+
+        // Keep the database alive across context close and takeover.
+        dataSource.connection.use {
+            configured.run { context ->
+                val application = context.sourceApplicationContext
+                val processing = context.getBean<OutboxProcessingScheduler>()
+                val records = context.getBean<OutboxRecordRepository>()
+                val handler = context.getBean<BlockingHandler>()
+                val backlog = createBacklog()
+                records.createAll(backlog)
+                var stopped: CompletableFuture<Void>? = null
+                try {
+                    assertThat(handler.started.await(5, SECONDS)).isTrue()
+                    if (virtualThreads) {
+                        context.awaitWaitingRebalance()
+                    } else {
+                        val executor = context.getBean<ThreadPoolTaskExecutor>("outboxTaskExecutor")
+                        await().atMost(5, SECONDS).until { executor.queueSize == 1 }
+                    }
+
+                    stopped =
+                        CompletableFuture.runAsync {
+                            when (stopMode) {
+                                StopMode.STOP -> processing.stop()
+                                StopMode.PAUSE -> application.pause()
+                                StopMode.CLOSE -> application.close()
+                            }
+                        }
+                    await().atMost(5, SECONDS).until { !processing.isRunning }
+                    assertThat(stopped).isNotDone()
+                } finally {
+                    handler.release.countDown()
+                    stopped?.get(5, SECONDS)
+                }
+
+                assertThat(handler.calls).containsExactly("A1")
+                assertThat(records.findCompletedRecords().single().id).isEqualTo(backlog.first().id)
+                val pending = records.findPendingRecords().associateBy { it.id }
+                assertThat(pending).hasSize(3)
+                for (original in backlog.drop(1)) {
+                    val remaining = pending.getValue(original.id)
+                    assertThat(remaining.status).isEqualTo(original.status)
+                    assertThat(remaining.failureCount).isEqualTo(original.failureCount)
+                    assertThat(remaining.nextRetryAt).isEqualTo(original.nextRetryAt)
+                }
+
+                if (stopMode == StopMode.CLOSE) {
+                    configured.run { replacement ->
+                        val successor = replacement.getBean<BlockingHandler>()
+                        successor.release.countDown()
+                        assertResumed(replacement.getBean<OutboxRecordRepository>(), successor, listOf("A2"))
+                    }
+                } else {
+                    if (stopMode == StopMode.PAUSE) application.restart() else processing.start()
+                    assertResumed(records, handler, listOf("A1", "A2"))
+                }
+            }
+        }
+    }
+
+    /** Give the two keys deterministic ordering independent of UUID generation and database precision. */
+    private fun createBacklog(): List<OutboxRecord<String>> =
+        listOf("A1", "A2", "B1", "B2").mapIndexed { index, payload ->
+            val createdAt = Instant.parse("2025-01-01T00:00:00Z").plusSeconds(index.toLong())
+            OutboxRecord
+                .Builder<String>()
+                .key(payload.take(1))
+                .payload(payload)
+                .handlerId("blocking")
+                .build(Clock.fixed(createdAt, ZoneOffset.UTC))
+        }
+
+    /** Compare each key separately because delivery order across keys is unspecified. */
+    private fun assertResumed(
+        records: OutboxRecordRepository,
+        handler: BlockingHandler,
+        expectedA: List<String>,
+    ) {
+        await().atMost(5, SECONDS).untilAsserted {
+            assertThat(records.findCompletedRecords()).hasSize(4)
+        }
+        assertThat(handler.calls.filter { it.startsWith("A") }).containsExactlyElementsOf(expectedA)
+        assertThat(handler.calls.filter { it.startsWith("B") }).containsExactly("B1", "B2")
+    }
+
+    @Test
+    fun `two active records persist retry and fallback outcomes after shutdown starts`() {
         dataSource.connection.use {
             runner
                 .withPropertyValues(
-                    "spring.threads.virtual.enabled=$virtualThreads",
-                    "namastack.outbox.polling.dispatch-mode=$mode",
-                    "namastack.outbox.completion-batching.enabled=$batchedCompletions",
+                    "namastack.outbox.retry.policy=fixed",
+                    "namastack.outbox.retry.fixed.delay=1m",
+                    "namastack.outbox.retry.exclude-exceptions=java.lang.IllegalArgumentException",
+                    "namastack.outbox.completion-batching.enabled=true",
                 ).run { context ->
-                    val application = context.sourceApplicationContext
                     val processing = context.getBean<OutboxProcessingScheduler>()
-                    val records = context.getBean<OutboxRecordRepository>()
                     val handler = context.getBean<BlockingHandler>()
-                    var stopped: CompletableFuture<Void>? = null
-                    context.schedule("A1")
-                    try {
-                        assertThat(handler.started.await(5, SECONDS)).isTrue()
-                        if (virtualThreads) context.awaitWaitingRebalance()
+                    val records = context.getBean<OutboxRecordRepository>()
+                    context.getBean<TransactionTemplate>("outboxTransactionTemplate").executeWithoutResult {
+                        val outbox = context.getBean<Outbox>()
+                        outbox.schedule("retry", "A")
+                        outbox.schedule("fallback", "B")
+                    }
 
-                        stopped =
-                            CompletableFuture.runAsync {
-                                if (pause) application.pause() else application.close()
-                            }
+                    var stopped: CompletableFuture<Void>? = null
+                    try {
+                        await().atMost(5, SECONDS).until { handler.calls.size == 2 }
+                        stopped = CompletableFuture.runAsync { processing.stop() }
                         await().atMost(5, SECONDS).until { !processing.isRunning }
-                        assertThat(stopped).isNotDone()
                     } finally {
                         handler.release.countDown()
                         stopped?.get(5, SECONDS)
                     }
 
-                    assertThat(records.findCompletedRecords()).hasSize(1)
-                    if (pause) {
-                        application.restart()
-                        context.schedule("A2")
-                        await().atMost(5, SECONDS).untilAsserted {
-                            assertThat(records.findCompletedRecords()).hasSize(2)
-                        }
-                        assertThat(handler.calls).containsExactly("A1", "A2")
-                    }
+                    val retry = records.findPendingRecords().single()
+                    assertThat(retry.payload).isEqualTo("retry")
+                    assertThat(retry.failureCount).isOne()
+                    assertThat(retry.nextRetryAt).isAfter(retry.createdAt)
+                    assertThat(records.findCompletedRecords().single().payload).isEqualTo("fallback")
+                    assertThat(handler.fallbacks).containsExactly("fallback")
                 }
         }
     }
@@ -174,12 +273,26 @@ class ProcessingLifecycleIntegrationTest {
         val started = CountDownLatch(1)
         val release = CountDownLatch(1)
         val calls = CopyOnWriteArrayList<String>()
+        val fallbacks = CopyOnWriteArrayList<String>()
 
-        @OutboxHandler
+        @OutboxHandler(id = "blocking")
         fun handle(payload: String) {
             calls.add(payload)
             started.countDown()
             check(release.await(20, SECONDS))
+            when (payload) {
+                "retry" -> throw IllegalStateException("temporary failure")
+                "fallback" -> throw IllegalArgumentException("non-retryable failure")
+            }
+        }
+
+        @OutboxFallbackHandler
+        fun handleFailure(
+            payload: String,
+            context: OutboxFailureContext,
+        ) {
+            check(context.nonRetryableException)
+            fallbacks.add(payload)
         }
     }
 
@@ -188,11 +301,11 @@ class ProcessingLifecycleIntegrationTest {
         fun configurations() =
             buildList {
                 for (mode in listOf("batch", "continuous")) {
-                    for (pause in listOf(false, true)) {
+                    for (stopMode in StopMode.entries) {
                         for (batchedCompletions in listOf(false, true)) {
-                            add(Arguments.of(mode, false, pause, batchedCompletions))
+                            add(Arguments.of(mode, false, stopMode, batchedCompletions))
                             if (Runtime.version().feature() >= 21) {
-                                add(Arguments.of(mode, true, pause, batchedCompletions))
+                                add(Arguments.of(mode, true, stopMode, batchedCompletions))
                             }
                         }
                     }

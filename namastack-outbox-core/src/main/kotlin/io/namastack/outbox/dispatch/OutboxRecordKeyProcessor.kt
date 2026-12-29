@@ -2,7 +2,6 @@ package io.namastack.outbox.dispatch
 
 import io.namastack.outbox.OutboxHandlerNotFoundException
 import io.namastack.outbox.OutboxPayloadTypeNotFoundException
-import io.namastack.outbox.OutboxRecord
 import io.namastack.outbox.OutboxRecordPage
 import io.namastack.outbox.instrumentation.OutboxRecordProcessingOutcome
 import io.namastack.outbox.processor.OutboxRecordProcessorChainInvoker
@@ -46,16 +45,20 @@ internal class OutboxRecordKeyProcessor(
     /**
      * Processes the records of one key in page order.
      *
-     * Exceptions are logged and never propagated.
+     * Check cancellation before lazy decoding and again before admitting a due record.
+     * Once admitted, the chain owns the entire outcome, including its persistence.
+     * Skipping unstarted work is a normal exit. Exceptions are logged and never propagated.
      *
      * @param recordKey Storage key of the records
      * @param page Incomplete records of the key in processing order
+     * @param isCancelled Shutdown signal bound to the run that submitted this key
      * @return `true` when the key was processed without an unexpected exception, `false` when
      *         processing ended with an exception (including compatibility failures)
      */
     fun process(
         recordKey: String,
         page: OutboxRecordPage,
+        isCancelled: () -> Boolean,
     ): Boolean {
         try {
             if (page.isEmpty()) return true
@@ -63,7 +66,17 @@ internal class OutboxRecordKeyProcessor(
             log.trace("Processing {} records for key {}", page.size, recordKey)
 
             for (index in 0 until page.size) {
-                if (!processRecord(page[index])) break
+                if (isCancelled()) break
+                val record = page[index]
+                if (!record.canBeRetried(clock)) {
+                    log.trace("Skipping record {} - not eligible for processing", record.id)
+                    if (settings.stopOnFirstFailure) break
+                    continue
+                }
+
+                if (isCancelled()) break
+                val outcome = recordProcessorChainInvoker.process(record)
+                if (settings.stopOnFirstFailure && outcome != OutboxRecordProcessingOutcome.COMPLETED) break
             }
             return true
         } catch (ex: OutboxPayloadTypeNotFoundException) {
@@ -94,19 +107,6 @@ internal class OutboxRecordKeyProcessor(
         compatibilityCooldownUntil.compareAndSet(cooldownUntil, null)
         return false
     }
-
-    private fun processRecord(record: OutboxRecord<*>): Boolean {
-        if (!record.canBeRetried(clock)) {
-            log.trace("Skipping record {} - not eligible for processing", record.id)
-            return continueOnFailure()
-        }
-
-        val outcome = recordProcessorChainInvoker.process(record)
-
-        return outcome == OutboxRecordProcessingOutcome.COMPLETED || continueOnFailure()
-    }
-
-    private fun continueOnFailure(): Boolean = !settings.stopOnFirstFailure
 
     private fun handleUnavailablePayloadType(ex: OutboxPayloadTypeNotFoundException) {
         val cooldownUntil = activateCompatibilityCooldown()

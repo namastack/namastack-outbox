@@ -177,7 +177,8 @@ data class OutboxRuntimeSettings(
      * @property executorCorePoolSize Core size of a platform-thread executor
      * @property executorMaxPoolSize Maximum size of a platform-thread executor
      * @property executorConcurrencyLimit Concurrency limit of a virtual-thread executor
-     * @property shutdownTimeout Maximum time to wait for processing during shutdown
+     * @property shutdownTimeout Bounds the scheduler's wait for the cancelled run to exit. Active records
+     * may still be finishing after this wait. The completion batcher applies the same timeout separately.
      */
     data class Processing(
         val stopOnFirstFailure: Boolean = true,

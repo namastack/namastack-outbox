@@ -27,5 +27,6 @@ class OutboxKeyDispatcherFactoryTest {
             recordProcessorChainInvoker = mockk(relaxed = true),
             taskExecutor = SyncTaskExecutor(),
             clock = Clock.systemUTC(),
+            isRebalanceDue = { false },
         )
 }

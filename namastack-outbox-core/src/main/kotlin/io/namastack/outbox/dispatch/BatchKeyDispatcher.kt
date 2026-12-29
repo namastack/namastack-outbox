@@ -38,15 +38,16 @@ internal class BatchKeyDispatcher(
 
     override fun dispatch(
         partitions: Set<Int>,
-        shouldStop: () -> Boolean,
+        isCancelled: () -> Boolean,
     ) {
+        if (isCancelled()) return
+
         val recordKeys = queryRecordKeys(partitions)
         trigger.onPollResult(found = recordKeys.size, requested = batchSize)
         if (recordKeys.isEmpty()) return
 
         log.debug("Found {} record keys to process", recordKeys.size)
-        processBatch(recordKeys)
-        log.debug("Finished processing {} record keys", recordKeys.size)
+        processBatch(recordKeys, isCancelled)
     }
 
     override fun isCompatibilityCooldownActive(): Boolean = keyProcessor.isCompatibilityCooldownActive()
@@ -68,16 +69,22 @@ internal class BatchKeyDispatcher(
             emptyList()
         }
 
-    private fun processBatch(recordKeys: List<String>) {
+    /** Stop at the next load or submission boundary and drain every accepted task, even on early return. */
+    private fun processBatch(
+        recordKeys: List<String>,
+        isCancelled: () -> Boolean,
+    ) {
         val completions = ArrayList<CompletableFuture<*>>(recordKeys.size)
         try {
-            recordKeys.chunked(MAX_RECORD_KEYS_PER_FETCH).forEach { chunk ->
+            for (chunk in recordKeys.chunked(MAX_RECORD_KEYS_PER_FETCH)) {
+                if (isCancelled()) return
                 val pages = recordRepository.findIncompleteRecordPages(chunk.toSet())
-                chunk.forEach { key ->
+                for (key in chunk) {
+                    if (isCancelled()) return
                     val page = pages.getValue(key)
                     val completion =
                         taskExecutor
-                            .submitCompletable { keyProcessor.process(key, page) }
+                            .submitCompletable { keyProcessor.process(key, page, isCancelled) }
                             .exceptionally { failure ->
                                 val cause = (failure as? CompletionException)?.cause ?: failure
                                 log.error("Error processing key {}", key, cause)
@@ -89,6 +96,7 @@ internal class BatchKeyDispatcher(
         } finally {
             // Failed fetches, rejected submissions and interrupts must not release active assignments.
             CompletableFuture.allOf(*completions.toTypedArray()).join()
+            log.debug("Finished {} submitted key tasks", completions.size)
         }
     }
 }

@@ -20,12 +20,13 @@ internal interface OutboxKeyDispatcher {
      * Runs one processing run for the given partitions.
      *
      * @param partitions Partitions owned by this instance for the duration of the run
-     * @param shouldStop Reports whether the run must stop dispatching new keys, because
-     *        a partition rebalance is due or the scheduler is shutting down
+     * @param isCancelled Thread-safe shutdown signal for this run. Once set, stop fetching and
+     *        submitting keys and let workers finish only records already in progress.
+     *        A normal rebalance leaves this signal unchanged.
      */
     fun dispatch(
         partitions: Set<Int>,
-        shouldStop: () -> Boolean,
+        isCancelled: () -> Boolean,
     )
 
     /**

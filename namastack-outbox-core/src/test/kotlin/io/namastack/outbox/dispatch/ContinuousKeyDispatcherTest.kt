@@ -512,7 +512,7 @@ class ContinuousKeyDispatcherTest {
         }
 
         @Test
-        fun `stops when the stop signal is raised during a wait`() {
+        fun `stops when shutdown is requested during a wait`() {
             val stopping = AtomicBoolean(false)
             val (run, slow) = startFullBatchWaitingForAFreeSlot { stopping.get() }
 
@@ -549,12 +549,12 @@ class ContinuousKeyDispatcherTest {
         }
 
         /** Starts a full batch of A and B, both blocked, so the dispatcher waits for a free slot. */
-        private fun startFullBatchWaitingForAFreeSlot(shouldStop: () -> Boolean): Pair<Future<*>, CountDownLatch> {
+        private fun startFullBatchWaitingForAFreeSlot(isCancelled: () -> Boolean): Pair<Future<*>, CountDownLatch> {
             add("A", "a1")
             add("B", "b1")
             val slow = block("a1")
             block("b1")
-            val run = startDispatch(dispatcher(batchSize = 2), shouldStop)
+            val run = startDispatch(dispatcher(batchSize = 2), isCancelled)
             awaitStarted("a1", "b1")
             return run to slow
         }
@@ -634,17 +634,18 @@ class ContinuousKeyDispatcherTest {
             settings = settings,
             trigger = trigger,
             clock = clock,
+            isRebalanceDue = { false },
         )
     }
 
     private fun startDispatch(
         dispatcher: ContinuousKeyDispatcher,
-        shouldStop: () -> Boolean = { false },
+        isCancelled: () -> Boolean = { false },
     ): Future<*> =
         dispatchingExecutor.submit {
             dispatchingThread.set(Thread.currentThread())
             try {
-                dispatcher.dispatch(setOf(1), shouldStop)
+                dispatcher.dispatch(setOf(1), isCancelled)
             } finally {
                 interruptedAfterDispatch.set(Thread.interrupted())
             }

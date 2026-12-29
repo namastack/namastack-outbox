@@ -55,12 +55,12 @@ class BatchKeyDispatcherTest {
         }
 
         @Test
-        fun `processes the whole batch even when a stop is requested`() {
+        fun `processes every selected key in one batch`() {
             val a = add("A")
             val b = add("B")
             selectKeys("A", "B")
 
-            dispatcher(batchSize = 10).dispatch(setOf(1)) { true }
+            dispatcher(batchSize = 10).dispatch(setOf(1)) { false }
 
             verify(exactly = 1) { invoker.process(a) }
             verify(exactly = 1) { invoker.process(b) }
