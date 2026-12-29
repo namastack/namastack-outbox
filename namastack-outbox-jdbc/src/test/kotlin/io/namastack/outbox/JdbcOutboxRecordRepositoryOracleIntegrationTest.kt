@@ -17,6 +17,8 @@ class JdbcOutboxRecordRepositoryOracleIntegrationTest : AbstractJdbcOutboxRecord
         @DynamicPropertySource
         fun registerProperties(registry: DynamicPropertyRegistry) {
             ORACLE.registerProperties(registry)
+            // Keep UUID ordering consistent with Kotlin's String comparison regardless of the test JVM's locale.
+            registry.add("spring.datasource.hikari.connection-init-sql") { "ALTER SESSION SET NLS_SORT = BINARY" }
         }
     }
 }
